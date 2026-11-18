@@ -1,6 +1,7 @@
 package com.fitnesspro.feature.exercises
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,9 +14,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -39,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnesspro.core.designsystem.R
+import com.fitnesspro.core.designsystem.formatWeightCompact
+import com.fitnesspro.core.designsystem.formatWeightNumberFromKg
 import com.fitnesspro.core.designsystem.component.ConfirmDialog
 import com.fitnesspro.core.designsystem.component.EmptyState
 import com.fitnesspro.core.designsystem.component.FitnessSearchField
@@ -52,6 +58,7 @@ import com.fitnesspro.core.designsystem.theme.exerciseIdentityColor
 import com.fitnesspro.core.model.Exercise
 import com.fitnesspro.core.model.ExerciseTaxonomy
 import com.fitnesspro.core.model.MajorGroup
+import com.fitnesspro.core.model.WeightUnit
 import com.fitnesspro.feature.exercises.R as ExercisesR
 
 /** 动作库的分组 Tab。用枚举而不是字符串：让"新增一个分组"变成编译器能提示的改动。 */
@@ -118,6 +125,15 @@ fun ExerciseLibraryContent(
                     FitnessTheme.spacing.xs,
                 ),
             ) {
+                // 「有氧」放在筛选行最左侧常驻可见：9 个有氧动作排在 525 个动作里，
+                // 只靠搜索很难发现；与肌群筛选互斥，避免组合出空列表。
+                item(key = "cardio") {
+                    FilterChip(
+                        selected = state.cardioOnly,
+                        onClick = { viewModel.onCardioOnlyChange(!state.cardioOnly) },
+                        label = { Text(stringResource(ExercisesR.string.exercises_tab_cardio)) },
+                    )
+                }
                 items(MajorGroup.entries.toList(), key = { it.name }) { major ->
                     FilterChip(
                         selected = state.majorGroup == major,
@@ -171,6 +187,29 @@ fun ExerciseLibraryContent(
                     ),
                 ) {
                     items(state.exercises, key = { it.id }) { exercise ->
+                        // 最佳记录口径随项目类型变化：力量看重量，跑步看距离，没有记录则不显示
+                        val record = state.bestRecords[exercise.id]
+                        val bestWeight = record?.bestWeightKg
+                        val bestDistance = record?.bestDistanceMeters
+                        val bestReps = record?.bestReps
+                        val unitSymbol = if (state.weightUnit == WeightUnit.LB) "lb" else "kg"
+                        val bestText = when {
+                            bestWeight != null -> stringResource(
+                                ExercisesR.string.exercises_best_weight,
+                                formatWeightNumberFromKg(bestWeight, state.weightUnit),
+                                unitSymbol,
+                                bestReps ?: 0,
+                            )
+                            (bestDistance ?: 0.0) > 0.0 -> stringResource(
+                                ExercisesR.string.exercises_best_distance,
+                                formatWeightCompact(bestDistance ?: 0.0),
+                            )
+                            bestReps != null -> stringResource(
+                                ExercisesR.string.exercises_best_reps,
+                                bestReps,
+                            )
+                            else -> null
+                        }
                         // 收藏/删除改到左滑里（与计划列表一致），行内只留内容
                         SwipeRevealBox(
                             modifier = Modifier.fillMaxWidth(),
@@ -195,6 +234,52 @@ fun ExerciseLibraryContent(
                                         exercise.colorKey,
                                         exercise.primaryMuscle,
                                     ),
+                                    bestText = bestText,
+                                    // 自定义排序：菜单里上移/下移，整表顺序随之落库
+                                    trailing = {
+                                        var sortMenu by remember { mutableStateOf(false) }
+                                        Box {
+                                            IconButton(onClick = { sortMenu = true }) {
+                                                Icon(
+                                                    Icons.Filled.MoreVert,
+                                                    contentDescription = stringResource(
+                                                        ExercisesR.string.exercises_sort_menu,
+                                                    ),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = sortMenu,
+                                                onDismissRequest = { sortMenu = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                ExercisesR.string.exercises_move_up,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sortMenu = false
+                                                        viewModel.moveExercise(exercise.id, -1)
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                ExercisesR.string.exercises_move_down,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sortMenu = false
+                                                        viewModel.moveExercise(exercise.id, 1)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }

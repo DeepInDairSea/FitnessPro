@@ -117,6 +117,13 @@ interface PlanDao {
     @Query("SELECT * FROM training_plan WHERE id = :id")
     suspend fun getPlan(id: Long): TrainingPlanEntity?
 
+    /**
+     * 按计划名计数（**含回收站**）：预置计划导入前查重。
+     * 不过滤 deletedAt —— 用户把同名计划丢进回收站，也不该在下次启动时又冒出来一份。
+     */
+    @Query("SELECT COUNT(*) FROM training_plan WHERE name = :name")
+    suspend fun countByName(name: String): Int
+
     @Query("SELECT * FROM plan_exercise WHERE planId = :planId ORDER BY orderIndex ASC")
     fun observePlanExercises(planId: Long): Flow<List<PlanExerciseEntity>>
 

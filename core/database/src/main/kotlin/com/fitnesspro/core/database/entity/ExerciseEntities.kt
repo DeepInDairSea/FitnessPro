@@ -71,6 +71,12 @@ data class ExerciseDefinitionEntity(
     /** 是否适合热身（热身组能耗减半） */
     val isWarmupSuitable: Boolean = false,
 
+    /**
+     * 动作库自定义排序位（v14）。
+     * 0 = 未排序（按使用频次/名称），>0 为手动排序后的稳定顺序（步长 10）。
+     */
+    val sortOrder: Int = 0,
+
     val mediaType: String = "NONE",
     /** 本地文件名（filesDir/media 下）或外链 URL —— 绝不存绝对路径 */
     val mediaPath: String? = null,

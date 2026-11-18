@@ -33,6 +33,7 @@ import com.fitnesspro.core.model.MetabolicType
 import com.fitnesspro.core.model.MovementPattern
 import com.fitnesspro.core.model.MuscleVolumeTier
 import com.fitnesspro.core.model.ExerciseSnapshot
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.ExerciseStatus
 import com.fitnesspro.core.model.ExerciseTaxonomy
 import com.fitnesspro.core.model.ExerciseTrendPoint
@@ -194,6 +195,7 @@ fun PlanExerciseEntity.toDomain(
     restSecondsOverride = restSecondsOverride,
     notes = notes,
     mediaOverride = media,
+    role = role.toEnum(ExerciseRole.MAIN),
 )
 
 fun PlanSetEntity.toDomain(): PlannedSet = PlannedSet(

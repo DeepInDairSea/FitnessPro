@@ -18,6 +18,8 @@
     <string name="settings_gender_male">男</string>
     <string name="settings_gender_female">女</string>
     <string name="settings_activity">活动水平</string>
+    <string name="settings_activity_hint">近 28 天 %1$d 次训练，平均 %2$d 分钟。训练消耗已单独计入，这里只需按训练之外的日常走动选择。</string>
+    <string name="settings_activity_hint_empty">活动水平只描述训练之外的日常活动（通勤、走动、体力工作），训练消耗会单独累加。</string>
     <string name="settings_activity_sedentary">久坐</string>
     <string name="settings_activity_light">轻度</string>
     <string name="settings_activity_moderate">中度</string>
@@ -42,6 +44,39 @@
     <string name="settings_default_rest_value">%1$d 秒</string>
     <string name="settings_auto_start_rest">完成一组后自动开始休息计时</string>
     <string name="settings_rest_sound">休息结束提示音</string>
+
+    <!-- 训练语音教练 -->
+    <string name="settings_voice_coach">训练语音教练</string>
+    <string name="settings_voice_coach_desc">按动作与组的进度播报，默认关闭</string>
+    <string name="settings_voice_coach_exercise">动作介绍</string>
+    <string name="settings_voice_coach_exercise_desc">进入动作时播报名称、共几组、上次成绩</string>
+    <string name="settings_voice_coach_set">报组数</string>
+    <string name="settings_voice_coach_rest">报组间休息</string>
+    <string name="settings_voice_coach_duck">压低背景音乐</string>
+    <string name="settings_voice_coach_duck_desc">播报时自动把音乐音量调低，说完恢复</string>
+
+    <!-- 自定义提示音：系统自带铃声 + 本地常见音频格式；时长与循环 -->
+    <string name="settings_rest_sound_source">提示音</string>
+    <string name="settings_rest_sound_default">系统默认闹铃音</string>
+    <string name="settings_rest_sound_system">手机自带铃声</string>
+    <string name="settings_rest_sound_local">本地音频文件</string>
+    <string name="settings_rest_sound_source_desc">可选择手机自带铃声，或 mp3 / m4a / aac / ogg / wav / flac 等音频文件</string>
+    <string name="settings_rest_sound_dialog_title">选择提示音</string>
+    <string name="settings_rest_sound_use_default">系统默认闹铃音</string>
+    <string name="settings_rest_sound_pick_system">从手机铃声中选择…</string>
+    <string name="settings_rest_sound_pick_file">从文件中选择音频…</string>
+    <string name="settings_rest_sound_preview">试听当前铃声</string>
+    <string name="settings_rest_sound_picker_title">选择休息提示音</string>
+    <string name="settings_rest_sound_import_failed">音频读取失败，请换一个文件试试</string>
+    <string name="settings_rest_sound_loop">循环响铃</string>
+    <string name="settings_rest_sound_loop_desc">开启后铃声会重复播放，直到时长用尽或手动停止</string>
+    <string name="settings_rest_sound_unlimited">一直响到手动停止</string>
+    <string name="settings_rest_sound_unlimited_desc">忽略时长设置，通知上点「停止响铃」才结束</string>
+    <string name="settings_rest_sound_duration">响铃时长</string>
+    <string name="settings_rest_sound_duration_value">%1$d 秒</string>
+    <string name="settings_rest_sound_duration_desc">原来是固定 3 秒；关闭循环时铃声播完一遍即停</string>
+    <string name="settings_cancel">取消</string>
+
     <string name="settings_rest_vibration">休息结束震动</string>
     <string name="settings_rest_tts">语音播报下一组</string>
     <string name="settings_keep_screen_on">训练中保持屏幕常亮</string>
@@ -53,6 +88,10 @@
     <string name="settings_include_warmup">热身组计入总容量</string>
     <string name="settings_include_warmup_desc">默认不计入。开启后热身组会算进训练容量与统计</string>
     <string name="settings_one_rm_formula">1RM 估算公式</string>
+    <string name="settings_calorie_mode">卡路里估算模式</string>
+    <string name="settings_calorie_mode_desc">做功模式只算实际做功时间，组间休息不计入；整场模式按总时长 × MET 估算，含休息，数字更接近手环</string>
+    <string name="settings_calorie_mode_work">做功模式</string>
+    <string name="settings_calorie_mode_session">整场模式</string>
     <string name="settings_formula_auto">自动（≤6 次用 Brzycki，更多用 Epley）</string>
     <string name="settings_formula_epley">Epley</string>
     <string name="settings_formula_brzycki">Brzycki</string>

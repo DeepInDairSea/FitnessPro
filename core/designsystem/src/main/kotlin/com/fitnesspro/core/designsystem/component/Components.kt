@@ -53,6 +53,8 @@ import com.fitnesspro.core.designsystem.R
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
+import com.fitnesspro.core.designsystem.labelRes
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.MediaRef
 import java.io.File
 
@@ -189,6 +191,38 @@ fun LabelChip(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/**
+ * 计划动作的角色徽标：主攻 / 复习 / 顺带。
+ *
+ * 颜色之外必须带文字（无障碍要求 NFR-A4）：主攻用页面强调色、复习用次级色、
+ * 顺带用中性色 —— 训练页分区标题和计划页动作卡共用同一套配色，
+ * 用户在"排计划"和"执行"两个阶段看到的是同一个视觉标记。
+ */
+@Composable
+fun ExerciseRoleChip(role: ExerciseRole, modifier: Modifier = Modifier) {
+    LabelChip(
+        text = stringResource(role.labelRes()),
+        modifier = modifier,
+        containerColor = roleContainerColor(role),
+    )
+}
+
+/** 角色底色：徽标、可点击选择器、分区标题共用一套，避免各页面各调一个色 */
+@Composable
+fun roleContainerColor(role: ExerciseRole): Color = when (role) {
+    ExerciseRole.MAIN -> FitnessTheme.accent.copy(alpha = 0.18f)
+    ExerciseRole.REVIEW -> MaterialTheme.colorScheme.secondaryContainer
+    ExerciseRole.ACCESSORY -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+}
+
+/** 角色前景色：分区标题的短竖条用它，浅底徽标用 [roleContainerColor] */
+@Composable
+fun roleAccentColor(role: ExerciseRole): Color = when (role) {
+    ExerciseRole.MAIN -> FitnessTheme.accent
+    ExerciseRole.REVIEW -> MaterialTheme.colorScheme.tertiary
+    ExerciseRole.ACCESSORY -> MaterialTheme.colorScheme.outline
 }
 
 /** PR 徽标：图标 + 文字双通道，不只靠颜色传达状态（无障碍要求 NFR-A4） */

@@ -25,6 +25,8 @@ captures/
 # ---------- Kotlin ----------
 .kotlin/
 .kotlin_session
+# IDE 输出目录：把 src 下的源码复制一份到 bin/，与真实源码会悄悄脱节
+bin/
 
 # ---------- 签名相关（绝对不能提交） ----------
 keystore.properties

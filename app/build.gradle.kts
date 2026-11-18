@@ -22,8 +22,8 @@ android {
 
     defaultConfig {
         applicationId = "com.fitnesspro"
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 15
+        versionName = "0.2.1"
     }
 
     val releaseSigning = if (keystorePropertiesFile.exists()) {

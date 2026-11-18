@@ -1,5 +1,6 @@
 package com.fitnesspro.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -92,6 +93,15 @@ data class PlanExerciseEntity(
     val orderIndex: Double,
     /** 同一非空 tag 的动作构成一个超级组 */
     val supersetTag: Int? = null,
+    /**
+     * 动作角色（ExerciseRole 枚举名）：主攻 / 复习 / 顺带。
+     * 用字符串落库而不是枚举名序号：后续增删枚举值不会把历史计划读错。
+     *
+     * defaultValue 必须显式声明：v16 迁移用 `ADD COLUMN ... NOT NULL DEFAULT 'MAIN'`
+     * 给存量行补值，Room 校验表结构时会比对默认值，缺了会在启动时报"迁移不完整"。
+     */
+    @ColumnInfo(defaultValue = "MAIN")
+    val role: String = "MAIN",
     val targetSets: Int = 3,
     val targetReps: String? = "10",
     /** 统一 kg */

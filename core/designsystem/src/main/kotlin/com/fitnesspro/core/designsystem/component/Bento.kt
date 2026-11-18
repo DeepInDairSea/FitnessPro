@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -154,14 +155,20 @@ fun BentoNumberCard(
     unit: String? = null,
     accent: Color,
     modifier: Modifier = Modifier,
+    /** 非 null 时整格可点（例如「个人纪录 N 项」→ 纪录榜） */
+    onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(FitnessTheme.layout.cardRadius)
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier,
+        modifier = if (onClick != null) modifier.softPressedScale(interactionSource) else modifier,
+        onClick = onClick ?: {},
+        enabled = onClick != null,
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceVariant,
         shadowElevation = FitnessTheme.layout.cardElevation,
         tonalElevation = 0.dp,
+        interactionSource = interactionSource,
     ) {
         Column(
             Modifier

@@ -32,6 +32,43 @@ data class CompletedSessionByPlanRow(
     val totalDurationSeconds: Int,
 )
 
+/** 历史最佳单组：重量动作看重量，跑步/计时动作看距离/时长 */
+data class BestSetRow(
+    val weightKg: Double?,
+    val reps: Int?,
+    val distanceMeters: Double?,
+    val durationSeconds: Int?,
+)
+
+/** PR 重算的输入行：按时间升序回放该动作的全部完成组 */
+data class PrSourceRow(
+    val setId: Long,
+    val sessionId: Long,
+    val achievedAt: Long,
+    val weightKg: Double?,
+    val reps: Int?,
+    val leftReps: Int?,
+    val rightReps: Int?,
+    val distanceMeters: Double?,
+    val durationSeconds: Int?,
+    val setType: String,
+    val status: String,
+    val bodyWeightKg: Double?,
+    val exerciseType: String,
+)
+
+/** 动作库列表用的最佳记录聚合（每个动作一行） */
+data class ExerciseBestRow(
+    val exerciseDefinitionId: Long,
+    val exerciseName: String,
+    val bestWeightKg: Double?,
+    val bestReps: Int?,
+    val bestVolumeKg: Double?,
+    val bestDistanceMeters: Double?,
+    val bestDurationSeconds: Int?,
+    val completedSets: Int,
+)
+
 /** 区间内已完成训练的 (计划, 开始时间) 行：用于周视图"已完成"标识 */
 data class CompletedSessionDayRow(
     val planId: Long,
@@ -106,6 +143,22 @@ interface WorkoutDao {
     )
     suspend fun getSessionIdWithActiveRest(): Long?
 
+    /**
+     * 按闹钟里冻结的 endsAt 精确定位会话。
+     * 多个 IN_PROGRESS 会话并存时，上面的 `LIMIT 1` 可能挑到别人的休息状态，
+     * 到点校验就会拿错 endsAt；用携带的 token 反查可消除这个歧义。
+     */
+    @Query(
+        """
+        SELECT st.sessionId FROM workout_session_state st
+        JOIN workout_session s ON s.id = st.sessionId
+        WHERE s.status = 'IN_PROGRESS' AND s.isDeleted = 0
+          AND st.restTimerEndsAtEpochMs = :endsAt
+        LIMIT 1
+        """
+    )
+    suspend fun getSessionIdWithRestEndsAt(endsAt: Long): Long?
+
     @Query("SELECT * FROM workout_session WHERE id = :sessionId")
     suspend fun getSession(sessionId: Long): WorkoutSessionEntity?
 
@@ -133,6 +186,7 @@ interface WorkoutDao {
             totalDurationSeconds = :duration, totalVolumeKg = :volume,
             totalSets = :sets, totalReps = :reps,
             estimatedCalories = :calories, calorieEstimationLevel = :calorieLevel,
+            calorieMode = :calorieMode,
             activeSegmentStartedAt = NULL, updatedAt = :now
         WHERE id = :sessionId
         """
@@ -147,6 +201,7 @@ interface WorkoutDao {
         reps: Int,
         calories: Double?,
         calorieLevel: String?,
+        calorieMode: String?,
         now: Long,
     )
 
@@ -280,8 +335,18 @@ interface WorkoutDao {
     @Query("DELETE FROM workout_set WHERE id = :id AND status = 'PENDING'")
     suspend fun deletePendingSet(id: Long): Int
 
+    @Query("UPDATE workout_set SET setIndex = :setIndex WHERE id = :id")
+    suspend fun updateSetIndex(id: Long, setIndex: Int)
+
     @Query("SELECT IFNULL(MAX(setIndex), -1) FROM workout_set WHERE workoutExerciseId = :workoutExerciseId")
     suspend fun maxSetIndex(workoutExerciseId: Long): Int
+
+    @Query("UPDATE workout_exercise SET restSeconds = :seconds WHERE id = :id")
+    suspend fun updateExerciseRest(id: Long, seconds: Int)
+
+    /** 切换本次训练里某个动作的重量单位；null = 回到跟随全局设置 */
+    @Query("UPDATE workout_exercise SET weightUnit = :unit WHERE id = :id")
+    suspend fun updateExerciseWeightUnit(id: Long, unit: String?)
 
     @Query("SELECT COUNT(*) FROM workout_set WHERE workoutExerciseId = :workoutExerciseId AND status = 'PENDING'")
     suspend fun pendingSetCount(workoutExerciseId: Long): Int
@@ -355,6 +420,95 @@ interface WorkoutDao {
         """
     )
     suspend fun previousSessionSets(exerciseDefinitionId: Long): List<PreviousSetRow>
+
+    /**
+     * 该动作的历史最佳单组。
+     *
+     * 排序口径同时覆盖三类项目：
+     *  - 力量：先比重量，同重量比次数；
+     *  - 跑步/距离：重量为空时比距离；
+     *  - 计时：距离也为空时比时长。
+     */
+    @Query(
+        """
+        SELECT ws.weightKg AS weightKg, ws.reps AS reps,
+               ws.distanceMeters AS distanceMeters, ws.durationSeconds AS durationSeconds
+        FROM workout_set ws
+        JOIN workout_exercise we ON ws.workoutExerciseId = we.id
+        JOIN workout_session s ON we.sessionId = s.id
+        WHERE we.exerciseDefinitionId = :exerciseDefinitionId
+          AND ws.status = 'COMPLETED' AND ws.setType != 'WARMUP'
+          AND s.status = 'COMPLETED' AND s.isDeleted = 0
+        ORDER BY ws.weightKg DESC, ws.distanceMeters DESC, ws.reps DESC, ws.durationSeconds DESC
+        LIMIT 1
+        """
+    )
+    suspend fun bestSet(exerciseDefinitionId: Long): BestSetRow?
+
+    /**
+     * 该动作全部完成组（跨会话），按时间升序 —— PR 重算按时间回放，
+     * 才能还原"每次刷新纪录的时间点与会话来源"。
+     */
+    @Query(
+        """
+        SELECT ws.id AS setId,
+               s.id AS sessionId,
+               COALESCE(ws.completedAt, s.completedAt, s.startedAt) AS achievedAt,
+               ws.weightKg AS weightKg,
+               ws.reps AS reps,
+               ws.leftReps AS leftReps,
+               ws.rightReps AS rightReps,
+               ws.distanceMeters AS distanceMeters,
+               ws.durationSeconds AS durationSeconds,
+               ws.setType AS setType,
+               ws.status AS status,
+               s.bodyWeightKgSnapshot AS bodyWeightKg,
+               we.typeSnapshot AS exerciseType
+        FROM workout_set ws
+        JOIN workout_exercise we ON ws.workoutExerciseId = we.id
+        JOIN workout_session s ON we.sessionId = s.id
+        WHERE we.exerciseDefinitionId = :exerciseDefinitionId
+          AND ws.status = 'COMPLETED'
+          AND s.status = 'COMPLETED' AND s.isDeleted = 0
+        ORDER BY achievedAt ASC, ws.id ASC
+        """
+    )
+    suspend fun prSourceSets(exerciseDefinitionId: Long): List<PrSourceRow>
+
+    /** 会话用到的动作定义 id：彻底删除会话后要逐个重算纪录 */
+    @Query(
+        """
+        SELECT DISTINCT exerciseDefinitionId FROM workout_exercise
+        WHERE sessionId = :sessionId AND exerciseDefinitionId IS NOT NULL
+        """
+    )
+    suspend fun definitionIdsOfSession(sessionId: Long): List<Long>
+
+    /**
+     * 全部动作的最佳记录（动作库列表用）。
+     * 只统计已完成训练里的完成组，热身组不算；SQLite 不做窗口函数，按列各取最大值。
+     */
+    @Query(
+        """
+        SELECT we.exerciseDefinitionId AS exerciseDefinitionId,
+               COALESCE(ed.name, '') AS exerciseName,
+               MAX(ws.weightKg) AS bestWeightKg,
+               MAX(ws.reps) AS bestReps,
+               MAX(IFNULL(ws.weightKg, 0) * IFNULL(ws.reps, 0)) AS bestVolumeKg,
+               MAX(ws.distanceMeters) AS bestDistanceMeters,
+               MAX(ws.durationSeconds) AS bestDurationSeconds,
+               COUNT(*) AS completedSets
+        FROM workout_set ws
+        JOIN workout_exercise we ON ws.workoutExerciseId = we.id
+        JOIN workout_session s ON we.sessionId = s.id
+        LEFT JOIN exercise_definition ed ON ed.id = we.exerciseDefinitionId
+        WHERE ws.status = 'COMPLETED' AND ws.setType != 'WARMUP'
+          AND s.status = 'COMPLETED' AND s.isDeleted = 0
+          AND we.exerciseDefinitionId IS NOT NULL
+        GROUP BY we.exerciseDefinitionId, ed.name
+        """
+    )
+    fun observeExerciseBestRecords(): Flow<List<ExerciseBestRow>>
 
     /**
      * 同一计划**上一次已完成训练**的总容量（排除当前会话）。

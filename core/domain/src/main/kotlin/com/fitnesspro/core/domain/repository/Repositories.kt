@@ -95,6 +95,12 @@ interface ExerciseRepository {
     fun observeFiltered(filter: ExerciseFilter): Flow<List<Exercise>>
 
     suspend fun getExercise(id: Long): Exercise?
+
+    /**
+     * 动作库自定义排序：delta = -1 上移，+1 下移。
+     * 首次排序时把当前显示顺序整体落成 10/20/30…，之后只做相邻交换。
+     */
+    suspend fun moveExercise(exerciseId: Long, delta: Int): Outcome<Unit>
     suspend fun createCustomExercise(
         name: String,
         type: ExerciseType,
@@ -163,6 +169,20 @@ data class ActiveSessionInfo(
     val completedSets: Int,
 )
 
+/**
+ * 某动作的历史最佳记录。
+ * 不同项目类型的"最大记录"口径不同：力量看重量×次数，跑步看距离，计时看时长。
+ */
+data class ExerciseBestRecord(
+    val exerciseName: String = "",
+    val bestWeightKg: Double? = null,
+    val bestReps: Int? = null,
+    val bestVolumeKg: Double? = null,
+    val bestDistanceMeters: Double? = null,
+    val bestDurationSeconds: Int? = null,
+    val completedSets: Int = 0,
+)
+
 interface WorkoutRepository {
     fun observeActiveSessionId(): Flow<Long?>
 
@@ -195,6 +215,9 @@ interface WorkoutRepository {
      * 没有可比的上一次（首次执行该计划 / 自由训练）时返回 null。
      */
     suspend fun previousSessionVolumeKg(planId: Long, excludeSessionId: Long): Double?
+
+    /** 全部动作的历史最佳记录（key = 动作定义 id），动作库列表与训练页共用 */
+    fun observeBestRecordsByExercise(): Flow<Map<Long, ExerciseBestRecord>>
 
     suspend fun updateSessionNotes(
         sessionId: Long,
@@ -283,6 +306,15 @@ interface PersonalRecordRepository {
     fun observeAll(): Flow<List<PersonalRecord>>
     fun observeForExercise(exerciseDefinitionId: Long): Flow<List<PersonalRecord>>
     suspend fun clearForExercise(exerciseDefinitionId: Long): Outcome<Unit>
+
+    /** 删除单条纪录：误记（练错动作）造成的假纪录需要能清掉 */
+    suspend fun deleteRecord(recordId: Long): Outcome<Unit>
+
+    /**
+     * 用历史全部完成组重算该动作的纪录。
+     * 用于：误记被清理后、删除动作/组导致纪录来源消失后，把纪录拉回真实水平。
+     */
+    suspend fun rebuildForExercise(exerciseDefinitionId: Long): Outcome<Unit>
 }
 
 /** 媒体文件引用统计，供设置页展示占用空间与 GC 使用 */

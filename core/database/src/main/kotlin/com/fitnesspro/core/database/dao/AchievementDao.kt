@@ -45,6 +45,17 @@ interface PersonalRecordDao {
 
     @Query("DELETE FROM personal_record WHERE exerciseDefinitionId = :exerciseDefinitionId")
     suspend fun clearForExercise(exerciseDefinitionId: Long)
+
+    @Query("DELETE FROM personal_record WHERE id = :recordId")
+    suspend fun deleteById(recordId: Long): Int
+
+    /** 重算前的清空与写入必须同事务，避免中途失败留下半个纪录集 */
+    @androidx.room.Transaction
+    suspend fun replaceForExercise(exerciseDefinitionId: Long, records: List<PersonalRecordEntity>): Int {
+        clearForExercise(exerciseDefinitionId)
+        records.forEach { insert(it) }
+        return records.size
+    }
 }
 
 @Dao

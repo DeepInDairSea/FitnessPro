@@ -43,6 +43,7 @@ import com.fitnesspro.core.designsystem.component.DistributionBarChart
 import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.component.PrBadge
 import com.fitnesspro.core.designsystem.component.TrendLineChart
+import com.fitnesspro.core.designsystem.axisDateLabels
 import com.fitnesspro.core.designsystem.component.bentoAppear
 import com.fitnesspro.core.designsystem.formatWeightCompact
 import com.fitnesspro.core.designsystem.formatVolume
@@ -84,6 +85,8 @@ data class StatsUiState(
     val weekVolumeKg: Double = 0.0,
     val totalSessions: Int = 0,
     val volumePoints: List<Float> = emptyList(),
+    /** 与 volumePoints 一一对应的日期，趋势图横轴用它标出"这段曲线覆盖哪天到哪天" */
+    val volumeEpochDays: List<Long> = emptyList(),
     // 保存枚举而不是已翻译的字符串：翻译必须在 @Composable 上下文里做，
     // 而这里的数据来自 ViewModel（非 Composable）
     val muscleEntries: List<Pair<com.fitnesspro.core.model.MuscleGroup, Float>> = emptyList(),
@@ -154,6 +157,7 @@ class StatsViewModel @Inject constructor(
                 }.getOrDefault(0),
                 totalSessions = runCatching { statsRepository.totalCompletedSessions() }.getOrDefault(0),
                 volumePoints = daily.map { point -> point.volumeKg.toFloat() },
+                volumeEpochDays = daily.map { point -> point.epochDay },
                 topExercises = runCatching { statsRepository.topExercises(since, limit = 10) }
                     .getOrDefault(emptyList()),
                 todayEpochDay = today,
@@ -327,6 +331,7 @@ fun LazyListScope.statsItems(
                 valueFormatter = { formatWeightCompact(it.toDouble()) },
                 contentDescription = "容量趋势图，共 ${state.volumePoints.size} 个数据点",
                 accent = accent,
+                axisLabels = axisDateLabels(state.volumeEpochDays),
             )
 
             // 标题占满剩余宽度并允许换行，切换胶囊不挤压标题（窄屏自适应）
@@ -552,6 +557,7 @@ fun LazyListScope.bentoStatsItems(
                     valueFormatter = { formatWeightCompact(it.toDouble()) },
                     contentDescription = "容量趋势图，共 ${state.volumePoints.size} 个数据点",
                     accent = accent,
+                    axisLabels = axisDateLabels(state.volumeEpochDays),
                 )
             }
 

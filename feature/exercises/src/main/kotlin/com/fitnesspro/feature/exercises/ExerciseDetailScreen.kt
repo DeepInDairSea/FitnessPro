@@ -1,5 +1,6 @@
 package com.fitnesspro.feature.exercises
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,20 +14,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.fitnesspro.core.designsystem.component.ConfirmDialog
 import com.fitnesspro.core.designsystem.component.FitnessTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -41,6 +50,7 @@ import com.fitnesspro.core.designsystem.component.ErrorState
 import com.fitnesspro.core.designsystem.component.LabelChip
 import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.component.PrBadge
+import com.fitnesspro.core.designsystem.axisDateLabels
 import com.fitnesspro.core.designsystem.component.TrendLineChart
 import com.fitnesspro.core.designsystem.formatWeightCompact
 import com.fitnesspro.core.designsystem.labelRes
@@ -136,6 +146,19 @@ class ExerciseDetailViewModel @Inject constructor(
             exerciseRepository.setFavorite(exercise.id, !exercise.isFavorite)
         }
     }
+
+    /** 误记造成的假纪录：按历史完成组重算，把纪录拉回真实水平 */
+    fun rebuildRecords() {
+        viewModelScope.launch { prRepository.rebuildForExercise(exerciseId) }
+    }
+
+    fun clearRecords() {
+        viewModelScope.launch { prRepository.clearForExercise(exerciseId) }
+    }
+
+    fun deleteRecord(recordId: Long) {
+        viewModelScope.launch { prRepository.deleteRecord(recordId) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,6 +172,8 @@ fun ExerciseDetailScreen(
     viewModel: ExerciseDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var showPrMenu by remember { mutableStateOf(false) }
+    var showClearPrDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -186,6 +211,34 @@ fun ExerciseDetailScreen(
                                     },
                                 ),
                             )
+                        }
+                        // 纪录维护：误记导致的假纪录没法靠"再练一次"覆盖，必须能主动清掉
+                        Box {
+                            IconButton(onClick = { showPrMenu = true }) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = stringResource(ExercisesR.string.exercises_detail_pr_manage),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showPrMenu,
+                                onDismissRequest = { showPrMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(ExercisesR.string.exercises_detail_pr_rebuild)) },
+                                    onClick = {
+                                        showPrMenu = false
+                                        viewModel.rebuildRecords()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(ExercisesR.string.exercises_detail_pr_clear)) },
+                                    onClick = {
+                                        showPrMenu = false
+                                        showClearPrDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -276,7 +329,11 @@ fun ExerciseDetailScreen(
                     }
                 } else {
                     items(state.records.size, key = { "pr-$it" }) { index ->
-                        PrCard(state.records[index])
+                        val record = state.records[index]
+                        PrCard(
+                            record = record,
+                            onDelete = { viewModel.deleteRecord(record.id) },
+                        )
                     }
                 }
 
@@ -303,16 +360,26 @@ fun ExerciseDetailScreen(
                 }
 
                 item(key = "trend-chart") {
-                    val series = when (state.metric) {
-                        TrendMetric.WEIGHT -> state.trend.mapNotNull { it.bestWeightKg?.toFloat() }
-                        TrendMetric.ESTIMATED_1RM -> state.trend.mapNotNull { it.estimatedOneRmKg?.toFloat() }
-                        TrendMetric.VOLUME -> state.trend.map { it.volumeKg.toFloat() }
+                    // 日期与数值成对提取：mapNotNull 会丢掉空值点，日期必须走同一套过滤，
+                    // 否则横轴标签会指到与曲线不对应的日子
+                    val samples = when (state.metric) {
+                        TrendMetric.WEIGHT -> state.trend.mapNotNull { point ->
+                            point.bestWeightKg?.let { point.epochDay to it.toFloat() }
+                        }
+                        TrendMetric.ESTIMATED_1RM -> state.trend.mapNotNull { point ->
+                            point.estimatedOneRmKg?.let { point.epochDay to it.toFloat() }
+                        }
+                        TrendMetric.VOLUME -> state.trend.map { point ->
+                            point.epochDay to point.volumeKg.toFloat()
+                        }
                     }
+                    val series = samples.map { it.second }
                     TrendLineChart(
                         points = series,
                         emptyText = stringResource(R.string.chart_empty),
                         valueFormatter = { formatWeightCompact(it.toDouble()) },
                         contentDescription = "趋势图，共 ${series.size} 个数据点",
+                        axisLabels = axisDateLabels(samples.map { it.first }),
                     )
                 }
 
@@ -344,6 +411,20 @@ fun ExerciseDetailScreen(
             }
         }
     }
+
+    if (showClearPrDialog) {
+        ConfirmDialog(
+            title = stringResource(ExercisesR.string.exercises_detail_pr_clear_title),
+            message = stringResource(ExercisesR.string.exercises_detail_pr_clear_message),
+            confirmLabel = stringResource(ExercisesR.string.exercises_detail_pr_clear),
+            destructive = true,
+            onConfirm = {
+                showClearPrDialog = false
+                viewModel.clearRecords()
+            },
+            onDismiss = { showClearPrDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -356,7 +437,7 @@ private fun MetricChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PrCard(record: PersonalRecord) {
+private fun PrCard(record: PersonalRecord, onDelete: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
@@ -388,6 +469,14 @@ private fun PrCard(record: PersonalRecord) {
                 },
                 style = numericTextStyle(NumericSize.Medium),
             )
+            // 单条假纪录（例如误记成 50kg 的侧平举）可以直接删掉
+            TextButton(onClick = onDelete) {
+                Text(
+                    stringResource(ExercisesR.string.exercises_detail_pr_delete),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }

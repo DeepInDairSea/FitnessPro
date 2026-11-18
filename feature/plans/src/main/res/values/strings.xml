@@ -2,8 +2,8 @@
 <resources>
     <string name="plans_title">训练计划</string>
 
-    <!-- 训练日历（把计划绑定到具体日期） -->
-    <string name="schedule_title">训练日历</string>
+    <!-- 训练排程（把计划绑定到具体日期；历史训练记录归「数据 → 历史」） -->
+    <string name="schedule_title">训练排程</string>
     <string name="schedule_today">今天</string>
     <string name="schedule_prev_month">上个月</string>
     <string name="schedule_next_month">下个月</string>
@@ -12,8 +12,8 @@
     <string name="schedule_start">开始训练</string>
     <string name="schedule_day_empty">这天还没有安排。点「绑定计划」把计划放到这一天。</string>
     <string name="schedule_bind_title">%1$s 训练安排</string>
-    <string name="schedule_freestyle_entry">自由训练</string>
-    <string name="schedule_freestyle_done">已完成</string>
+    <string name="schedule_history_title">查看训练历史</string>
+    <string name="schedule_history_hint">这里只安排训练；已完成的记录、动作明细与复盘在「数据 → 历史」</string>
     <string name="schedule_no_plans">还没有训练计划，先去创建一个。</string>
     <string name="schedule_weekday_mon">一</string>
     <string name="schedule_weekday_tue">二</string>
@@ -54,6 +54,9 @@
     <string name="plan_detail_empty_exercises">还没有动作</string>
     <string name="plan_detail_empty_exercises_desc">添加动作后才能开始训练</string>
     <string name="plan_detail_add_exercise">添加动作</string>
+    <string name="plan_edit_add_cardio">+ 有氧</string>
+    <string name="plan_edit_cardio_title">选择有氧运动</string>
+    <string name="plan_edit_cardio_measure">%1$s</string>
     <string name="plan_detail_start">开始训练</string>
     <string name="plan_detail_edit">编辑计划</string>
 <string name="plan_detail_share">分享计划</string>
@@ -93,6 +96,10 @@
     <string name="plan_edit_remove_exercise">移除动作</string>
     <string name="plan_edit_sets_label">组数</string>
     <string name="plan_edit_reps_label">每组次数</string>
+    <string name="plan_edit_seconds_label">每组秒数</string>
+    <string name="plan_edit_target_seconds">每组 %1$s 秒</string>
+    <string name="plan_edit_role_cd">动作角色：%1$s，点击更换</string>
+    <string name="plan_role_summary">%1$d 个动作 · %2$d 组</string>
     <string name="plan_edit_reps_hint">12 或 8-12</string>
     <string name="plan_edit_rest_label">休息（秒）</string>
     <string name="plan_edit_day_format">周%1$s</string>

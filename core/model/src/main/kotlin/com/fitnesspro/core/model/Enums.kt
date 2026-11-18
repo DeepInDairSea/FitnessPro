@@ -20,8 +20,11 @@ enum class ExerciseType {
     /** 仅时长，如平板支撑、跳绳计时 */
     TIME,
 
-    /** 距离 + 时长，如跑步机、划船机 */
+    /** 距离 + 时长，如跑步机、户外跑 */
     DISTANCE_TIME,
+
+    /** 次数 + 时长，如跳绳（跳数 + 计时），不按距离计量 */
+    REPS_TIME,
 
     /** 重量 + 距离 + 时长，如农夫行走 */
     WEIGHT_DISTANCE_TIME,
@@ -34,12 +37,12 @@ enum class ExerciseType {
 
     /** 是否需要输入次数 */
     val usesReps: Boolean
-        get() = this == WEIGHT_REPS || this == REPS_ONLY
+        get() = this == WEIGHT_REPS || this == REPS_ONLY || this == REPS_TIME
 
     /** 是否需要输入时长 */
     val usesDuration: Boolean
         get() = this == WEIGHT_TIME || this == TIME ||
-            this == DISTANCE_TIME || this == WEIGHT_DISTANCE_TIME
+            this == DISTANCE_TIME || this == REPS_TIME || this == WEIGHT_DISTANCE_TIME
 
     /** 是否需要输入距离 */
     val usesDistance: Boolean

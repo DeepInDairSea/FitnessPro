@@ -117,4 +117,70 @@ class PersonalRecordDetectorTest {
         val primary = detector.primaryHit(hits)!!
         assertEquals(PrType.MAX_WEIGHT, primary.prType)
     }
+
+    // ---- 用户报「15kg×12 次也算新纪录」的回归 ----
+
+    /**
+     * 同一场训练里：15kg×15 是新纪录，紧跟着的 15kg×12 **不是**。
+     *
+     * 之前会误判的原因是 1RM：>12 次时估算不可靠、返回 null，所以 15kg×15 那组
+     * 根本没产出 1RM；接着 15kg×12 反而是第一次能算出 1RM，previous 为空 →
+     * 被判成"新 1RM 纪录"。现在首次 1RM 只写库不提示。
+     */
+    @Test
+    fun `同重量下次数更少的那组不算新纪录`() {
+        val first = detector.detect(workingSet(15.0, 15), 75.0, emptyMap())
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        // 第一组是纪录
+        assertTrue(first.any { it.announce })
+        // 把第一组的结果当成已有纪录，再判定第二组
+        val existing = first.associate { it.prType to it.value }
+        val second = detector.detect(workingSet(15.0, 12), 75.0, existing)
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+
+        assertTrue(
+            "15kg×12 不该被判成新纪录，实际命中：${second.map { it.prType to it.announce }}",
+            second.none { it.announce },
+        )
+    }
+
+    @Test
+    fun `首次 1RM 只写库不提示`() {
+        val hits = detector.detect(workingSet(15.0, 8), 75.0, emptyMap())
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        val e1rm = hits.first { it.prType == PrType.MAX_E1RM }
+        assertFalse("首次 1RM 不该弹提示", e1rm.announce)
+        // 但仍然要产出，供上层写库作为基线
+        assertTrue(e1rm.value > 0.0)
+        // 提示列表里不能出现它
+        assertTrue(detector.primaryHit(hits) != null)
+        assertEquals(
+            PrType.MAX_WEIGHT,
+            detector.primaryHit(hits)!!.prType,
+        )
+    }
+
+    @Test
+    fun `超过历史 1RM 时才提示`() {
+        // 12 次是 1RM 估算的可靠上限（>12 返回 null），Epley: 15×(1+12/30)=21
+        val existing = mapOf(
+            PrType.MAX_WEIGHT to 15.0,
+            PrType.MAX_E1RM to 20.0,
+            PrType.MAX_VOLUME_SET to 150.0,
+            PrType.MAX_REPS to 12.0,
+        )
+        val hits = detector.detect(workingSet(15.0, 12), 75.0, existing)
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        val e1rm = hits.firstOrNull { it.prType == PrType.MAX_E1RM }
+        assertTrue("超过了历史 1RM 就该提示", e1rm != null && e1rm.announce)
+        assertEquals(21.0, e1rm!!.value, 0.01)
+    }
+
+    /** 超过 12 次时 1RM 估算不可靠（返回 null），这时不该产生任何 1RM 命中 */
+    @Test
+    fun `超过可靠次数上限时不产生 1RM 命中`() {
+        val hits = detector.detect(workingSet(15.0, 15), 75.0, emptyMap())
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        assertTrue(hits.none { it.prType == PrType.MAX_E1RM })
+    }
 }

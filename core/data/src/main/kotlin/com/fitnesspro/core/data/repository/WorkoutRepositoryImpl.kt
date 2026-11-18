@@ -9,6 +9,8 @@ import com.fitnesspro.core.database.dao.ExerciseDao
 import com.fitnesspro.core.database.dao.WorkoutDao
 import com.fitnesspro.core.domain.repository.ActiveSessionInfo
 import com.fitnesspro.core.domain.repository.CompletedSessionSummary
+import com.fitnesspro.core.domain.repository.ExerciseBestRecord
+import com.fitnesspro.core.domain.repository.PersonalRecordRepository
 import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.LastPerformance
@@ -27,6 +29,7 @@ class WorkoutRepositoryImpl @Inject constructor(
     private val workoutDao: WorkoutDao,
     private val exerciseDao: ExerciseDao,
     private val time: TimeProvider,
+    private val personalRecordRepository: PersonalRecordRepository,
 ) : WorkoutRepository {
 
     override fun observeActiveSessionId(): Flow<Long?> =
@@ -94,6 +97,21 @@ class WorkoutRepositoryImpl @Inject constructor(
 
     override suspend fun previousSessionVolumeKg(planId: Long, excludeSessionId: Long): Double? =
         runCatching { workoutDao.previousCompletedVolumeKg(planId, excludeSessionId) }.getOrNull()
+
+    override fun observeBestRecordsByExercise(): Flow<Map<Long, ExerciseBestRecord>> =
+        workoutDao.observeExerciseBestRecords().map { rows ->
+            rows.associate { row ->
+                row.exerciseDefinitionId to ExerciseBestRecord(
+                    exerciseName = row.exerciseName,
+                    bestWeightKg = row.bestWeightKg,
+                    bestReps = row.bestReps,
+                    bestVolumeKg = row.bestVolumeKg,
+                    bestDistanceMeters = row.bestDistanceMeters,
+                    bestDurationSeconds = row.bestDurationSeconds,
+                    completedSets = row.completedSets,
+                )
+            }
+        }
 
     override suspend fun updateSessionNotes(
         sessionId: Long,
@@ -172,13 +190,27 @@ class WorkoutRepositoryImpl @Inject constructor(
         runCatchingOutcomeSuspend { workoutDao.restoreFromTrash(sessionId, time.nowEpochMs()) }
 
     override suspend fun deleteSessionForever(sessionId: Long): Outcome<Unit> =
-        runCatchingOutcomeSuspend { workoutDao.purgeSession(sessionId) }
+        runCatchingOutcomeSuspend {
+            purgeAndRebuild(sessionId)
+        }
 
     override suspend fun purgeExpiredTrash(retentionDays: Int): Outcome<Int> = runCatchingOutcomeSuspend {
         val threshold = time.nowEpochMs() - retentionDays * 24L * 60 * 60 * 1000
         val rows = workoutDao.getTrashOlderThan(threshold)
-        rows.forEach { workoutDao.purgeSession(it.id) }
+        rows.forEach { purgeAndRebuild(it.id) }
         rows.size
+    }
+
+    /**
+     * 彻底删除会话 + 回滚它贡献过的纪录。
+     * 不重算的话，被删掉的那次训练仍会作为 PR 来源出现在纪录页。
+     */
+    private suspend fun purgeAndRebuild(sessionId: Long) {
+        val definitions = workoutDao.definitionIdsOfSession(sessionId)
+        workoutDao.purgeSession(sessionId)
+        definitions.forEach { id ->
+            runCatching { personalRecordRepository.rebuildForExercise(id) }
+        }
     }
 
     override suspend fun completedCountForPlan(planId: Long): Int =

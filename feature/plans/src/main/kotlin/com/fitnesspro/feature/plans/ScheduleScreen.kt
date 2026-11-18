@@ -64,7 +64,6 @@ import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.domain.repository.PlanRepository
 import com.fitnesspro.core.domain.repository.ScheduleRepository
 import com.fitnesspro.core.domain.repository.ScheduledPlan
-import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.PlanCard
 import com.fitnesspro.core.model.PlanSortOrder
 import com.fitnesspro.core.model.time.TimeProvider
@@ -77,13 +76,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
-/** 自由训练的哨兵 planId 与展示名：无绑定/开练语义，在日历上只读展示 */
-private const val FREESTYLE_PLAN_ID = -1L
-private const val FREESTYLE_NAME = "自由训练"
 
 /** 日历单元格：某一天的排程（含相邻月份的补位日） */
 data class ScheduleDayCell(
@@ -105,7 +99,12 @@ data class ScheduleUiState(
 )
 
 /**
- * 训练日历：把计划绑定到**具体日期**（一天可绑多个）。
+ * 训练排程：把计划绑定到**具体日期**（一天可绑多个），只回答"哪天练什么"。
+ *
+ * 职责刻意单一：这里是**未来的安排**，不是历史记录。以前还把已完成的自由训练
+ * 塞进来当只读条目，结果只有自由训练、按计划完成的训练全都不见，看起来就像
+ * 「训练记录不完整」。历史训练统一到「数据 → 历史」（那里有完整的日历视图、
+ * 逐次明细与复盘页），本页只保留绑定 / 解绑 / 直接开练。
  *
  * 与计划里的"每周几"循环排程互补：循环排程是节奏，日历绑定是日程。
  * 网格固定 6 行 × 7 列（含相邻月补位），切换月份不改变页面高度，避免跳动。
@@ -115,7 +114,6 @@ data class ScheduleUiState(
 class ScheduleViewModel @Inject constructor(
     private val planRepository: PlanRepository,
     private val scheduleRepository: ScheduleRepository,
-    private val workoutRepository: WorkoutRepository,
     private val sessionManager: WorkoutSessionManager,
     private val time: TimeProvider,
 ) : ViewModel() {
@@ -128,46 +126,19 @@ class ScheduleViewModel @Inject constructor(
         scheduleRepository.observeRange(from, to)
     }
 
-    /** 可见月份内完成的自由训练（planId = -1 哨兵）：与既定计划在日历上同权展示 */
-    private val freestyleEntries = monthOffset.flatMapLatest { offset ->
-        val (from, to) = gridRangeOf(offset, time.todayEpochDay())
-        workoutRepository.observeFreestyleStartsInRange(from, to)
-    }.map { starts ->
-        starts.map { ms ->
-            ScheduledPlan(
-                epochDay = time.epochMsToEpochDay(ms),
-                planId = FREESTYLE_PLAN_ID,
-                planName = FREESTYLE_NAME,
-            )
-        }
-    }
-
-    private data class MonthScheduleData(
-        val rows: List<ScheduledPlan>,
-        val freestyle: List<ScheduledPlan>,
-    )
-
-    private val monthScheduleData = combine(monthSchedules, freestyleEntries) { rows, freestyle ->
-        MonthScheduleData(rows, freestyle)
-    }
-
     private val selectedSchedules = selected.flatMapLatest(scheduleRepository::observeDay)
 
     val uiState: StateFlow<ScheduleUiState> = combine(
         monthOffset,
         selected,
-        monthScheduleData,
+        monthSchedules,
         selectedSchedules,
         planRepository.observePlanCards(PlanSortOrder.MANUAL, ""),
-    ) { offset, selectedDay, data, dayRows, plans ->
+    ) { offset, selectedDay, rows, dayRows, plans ->
         val today = time.todayEpochDay()
-        // 既定计划 + 已完成的自由训练合并为日历条目
-        val allRows = data.rows + data.freestyle
-        val byDay = allRows.groupBy { it.epochDay }
+        val byDay = rows.groupBy { it.epochDay }
         // 网格是纯计算，不占上游流 —— combine 最多只支持 5 个上游
         val cells = buildCells(offset, today).map { it.copy(plans = byDay[it.epochDay].orEmpty()) }
-        // 选中日的明细：既定计划 + 当天完成的自由训练（哨兵 id 只读展示，不参与绑定/开练）
-        val freestyleForDay = data.freestyle.filter { it.epochDay == selectedDay }
         ScheduleUiState(
             isLoading = false,
             monthLabel = monthLabelOf(offset, today),
@@ -175,7 +146,7 @@ class ScheduleViewModel @Inject constructor(
             cells = cells,
             todayEpochDay = today,
             selectedEpochDay = selectedDay,
-            selectedPlans = dayRows + freestyleForDay,
+            selectedPlans = dayRows,
             allPlans = plans,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScheduleUiState())
@@ -251,6 +222,8 @@ class ScheduleViewModel @Inject constructor(
 fun ScheduleScreen(
     onNavigateBack: () -> Unit,
     onWorkoutStarted: (Long) -> Unit,
+    /** 已完成训练不归日历管，这里只提供去「数据 → 历史」的出口 */
+    onOpenHistory: () -> Unit = {},
     viewModel: ScheduleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -341,30 +314,7 @@ fun ScheduleScreen(
                 }
             } else {
                 items(state.selectedPlans, key = { "day-${it.planId}" }) { plan ->
-                    if (plan.planId == FREESTYLE_PLAN_ID) {
-                        // 自由训练完成条目：只读展示（没有绑定/开练语义）
-                        SoftCard {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    Modifier
-                                        .size(10.dp)
-                                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                                )
-                                Spacer(Modifier.width(FitnessTheme.spacing.s))
-                                Text(
-                                    stringResource(R.string.schedule_freestyle_entry),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    stringResource(R.string.schedule_freestyle_done),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    } else {
-                        SoftCard {
+                    SoftCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier
@@ -395,6 +345,30 @@ fun ScheduleScreen(
                             Text(stringResource(R.string.schedule_start))
                         }
                     }
+                }
+            }
+
+            // 单一职责的边界说明：这里只安排未来，历史不在这里展示。
+            // 给一个明确出口，避免用户以为"日历里看不到=记录丢了"。
+            item(key = "history-hint") {
+                SoftCard(onClick = onOpenHistory) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.schedule_history_title),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                stringResource(R.string.schedule_history_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            "›",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -553,7 +527,7 @@ private fun DayCell(
     }
 }
 
-/** 计划在日历上的颜色：优先用计划自己的颜色，取不到就按 id 从主题强调色里挑一个稳定的 */
+/** 计划在日历上的颜色：按 id 从主题强调色里挑一个稳定的 */
 @Composable
 private fun planAccent(planId: Long): Color {
     val accents = FitnessTheme.layout.accents

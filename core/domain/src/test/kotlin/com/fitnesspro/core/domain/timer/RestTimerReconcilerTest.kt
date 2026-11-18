@@ -192,6 +192,78 @@ class RestTimerReconcilerTest {
     // 幂等性 / 唯一真理
     // ------------------------------------------------------------------
 
+    // ------------------------------------------------------------------
+    // 进度条分母：用户反馈"组间休息倒计时的进度条一直乱跳"
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `有持久化总时长时 分母固定为总时长 不随剩余时间缩水`() {
+        val state = RestTimerReconciler.reconcile(
+            nowEpochMs = now,
+            endsAtEpochMs = now + 18_000,
+            pausedRemainingMs = null,
+            plannedTotalSeconds = 90,
+        )
+
+        state as RestState.Running
+        // 之前这里会被重算成 18，于是 progress = 18/18 ≈ 1，一直贴着满格抖动
+        assertEquals(90, state.plannedSeconds)
+    }
+
+    @Test
+    fun `同一轮休息里 分母每秒重建都保持不变 进度才能线性递减`() {
+        val endsAt = now + 90_000
+        val offsets = 0..80 step 10
+        val totals = offsets.map { offset ->
+            val state = RestTimerReconciler.reconcile(
+                nowEpochMs = now + offset * 1000L,
+                endsAtEpochMs = endsAt,
+                pausedRemainingMs = null,
+                plannedTotalSeconds = 90,
+            )
+            state as RestState.Running
+            state.plannedSeconds
+        }
+        assertEquals(List(totals.size) { 90 }, totals)
+
+        val progresses = offsets.map { offset ->
+            val state = RestTimerReconciler.reconcile(
+                nowEpochMs = now + offset * 1000L,
+                endsAtEpochMs = endsAt,
+                pausedRemainingMs = null,
+                plannedTotalSeconds = 90,
+            ) as RestState.Running
+            (state.remainingMs(now + offset * 1000L).toFloat() / (90 * 1000L))
+        }
+        // 严格单调下降，不允许回头或反复横跳
+        assertEquals(progresses.sortedDescending(), progresses)
+    }
+
+    @Test
+    fun `暂停态也沿用固定总时长 且 +30 秒后总时长同步增加`() {
+        val paused = RestTimerReconciler.reconcile(
+            nowEpochMs = now,
+            endsAtEpochMs = null,
+            pausedRemainingMs = 20_000,
+            plannedTotalSeconds = 120,
+        )
+        paused as RestState.Running
+        assertEquals(120, paused.plannedSeconds)
+        assertEquals(20_000L, paused.remainingMs(now))
+    }
+
+    @Test
+    fun `老数据没有持久化总时长时 退回用剩余时间兜底`() {
+        val state = RestTimerReconciler.reconcile(
+            nowEpochMs = now,
+            endsAtEpochMs = now + 45_000,
+            pausedRemainingMs = null,
+            plannedTotalSeconds = null,
+        )
+        state as RestState.Running
+        assertEquals(45, state.plannedSeconds)
+    }
+
     @Test
     fun `同一份持久化字段反复重建 结果必须完全一致`() {
         val endsAt = now + 30_000

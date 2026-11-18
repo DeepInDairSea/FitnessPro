@@ -37,11 +37,13 @@
     <string name="home_pr_empty">还没有个人纪录，第一次突破会出现在这里</string>
     <string name="home_pr_count">个人纪录</string>
     <string name="home_pr_unit">项</string>
+    <string name="home_pr_reps">%1$d 次</string>
     <string name="home_quick_actions">快捷入口</string>
 
     <!-- 迷你趋势卡 -->
     <string name="home_recent_trend">近 7 天容量</string>
     <string name="home_view_stats">查看统计 ›</string>
+    <string name="home_view_records">查看全部 ›</string>
     <string name="home_trend_empty">最近 7 天还没有训练记录</string>
     <string name="home_action_plans">我的计划</string>
     <string name="home_action_history">训练历史</string>

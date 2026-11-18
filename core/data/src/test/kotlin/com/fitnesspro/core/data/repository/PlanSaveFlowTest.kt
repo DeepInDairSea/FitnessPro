@@ -53,7 +53,12 @@ class PlanSaveFlowTest {
             // 测试本身就在主线程（Robolectric 的测试线程即主线程），必须放行
             .allowMainThreadQueries()
             .build()
-        planRepository = PlanRepositoryImpl(database, database.planDao(), time)
+        planRepository = PlanRepositoryImpl(
+            database,
+            database.planDao(),
+            database.exerciseDao(),
+            time,
+        )
     }
 
     @After

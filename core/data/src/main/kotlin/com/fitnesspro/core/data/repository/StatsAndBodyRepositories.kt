@@ -2,19 +2,29 @@ package com.fitnesspro.core.data.repository
 
 import androidx.room.withTransaction
 import com.fitnesspro.core.domain.calculator.MetabolicCalculator
+import com.fitnesspro.core.domain.calculator.PersonalRecordDetector
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.model.ExerciseType
+import com.fitnesspro.core.model.PrType
+import com.fitnesspro.core.model.SetRecord
+import com.fitnesspro.core.model.SetStatus
+import com.fitnesspro.core.model.SetType
 import com.fitnesspro.core.model.UserSettings
 import com.fitnesspro.core.model.result.Outcome
 import com.fitnesspro.core.model.result.runCatchingOutcomeSuspend
 import com.fitnesspro.core.data.mapper.toDomain
+import com.fitnesspro.core.data.mapper.toEnum
 import com.fitnesspro.core.database.FitnessDatabase
 import com.fitnesspro.core.database.dao.AppFlagDao
 import com.fitnesspro.core.database.dao.BodyMeasurementDao
 import com.fitnesspro.core.database.dao.ExerciseDao
 import com.fitnesspro.core.database.dao.MediaDao
 import com.fitnesspro.core.database.dao.PersonalRecordDao
+import com.fitnesspro.core.database.dao.PrSourceRow
 import com.fitnesspro.core.database.dao.StatsDao
+import com.fitnesspro.core.database.dao.WorkoutDao
 import com.fitnesspro.core.database.entity.BodyMeasurementEntity
+import com.fitnesspro.core.database.entity.PersonalRecordEntity
 import com.fitnesspro.core.domain.repository.BodyRepository
 import com.fitnesspro.core.domain.repository.DayCount
 import com.fitnesspro.core.domain.repository.ExerciseFrequency
@@ -197,6 +207,9 @@ class BodyRepositoryImpl @Inject constructor(
 class PersonalRecordRepositoryImpl @Inject constructor(
     private val prDao: PersonalRecordDao,
     private val exerciseDao: ExerciseDao,
+    private val workoutDao: WorkoutDao,
+    private val detector: PersonalRecordDetector,
+    private val settings: SettingsRepository,
 ) : PersonalRecordRepository {
 
     // PR 表只存 exerciseDefinitionId，动作名要回查动作库；
@@ -216,6 +229,65 @@ class PersonalRecordRepositoryImpl @Inject constructor(
 
     override suspend fun clearForExercise(exerciseDefinitionId: Long): Outcome<Unit> =
         runCatchingOutcomeSuspend { prDao.clearForExercise(exerciseDefinitionId) }
+
+    override suspend fun deleteRecord(recordId: Long): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            check(prDao.deleteById(recordId) > 0) { "纪录已不存在" }
+        }
+
+    /**
+     * 按时间回放该动作全部完成组，重建四类纪录。
+     *
+     * 复用 [PersonalRecordDetector] 而不是各写一份取最大值：判定规则（排除热身、
+     * MAX_REPS 只在可比负荷下生效、1RM >12 次不算）都在那里，重算必须与实时判定同源，
+     * 否则"重算后数字和训练时看到的不一样"会变成新的 bug。
+     */
+    override suspend fun rebuildForExercise(exerciseDefinitionId: Long): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            val rows = workoutDao.prSourceSets(exerciseDefinitionId)
+            val formula = settings.current().oneRmFormula
+            val existing = mutableMapOf<PrType, Double>()
+            val best = mutableMapOf<PrType, PersonalRecordDetector.Result.Hit>()
+            val source = mutableMapOf<PrType, PrSourceRow>()
+
+            rows.forEach { row ->
+                val record = SetRecord(
+                    exerciseType = row.exerciseType.toEnum(ExerciseType.WEIGHT_REPS),
+                    setType = row.setType.toEnum(SetType.NORMAL),
+                    status = SetStatus.COMPLETED,
+                    weightKg = row.weightKg,
+                    reps = row.reps,
+                    durationSeconds = row.durationSeconds,
+                    distanceMeters = row.distanceMeters,
+                    leftReps = row.leftReps,
+                    rightReps = row.rightReps,
+                )
+                detector.detect(record, row.bodyWeightKg, existing, formula)
+                    .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                    .forEach { hit ->
+                        existing[hit.prType] = hit.value
+                        best[hit.prType] = hit
+                        source[hit.prType] = row
+                    }
+            }
+
+            val entities = best.map { (type, hit) ->
+                val src = source.getValue(type)
+                PersonalRecordEntity(
+                    exerciseDefinitionId = exerciseDefinitionId,
+                    prType = type.name,
+                    value = hit.value,
+                    unit = if (type == PrType.MAX_REPS) "reps" else "kg",
+                    reps = hit.reps,
+                    weightKg = src.weightKg,
+                    achievedAt = src.achievedAt,
+                    sessionId = src.sessionId,
+                    setId = src.setId,
+                )
+            }
+            prDao.replaceForExercise(exerciseDefinitionId, entities)
+            Unit
+        }
 }
 
 /**

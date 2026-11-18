@@ -2,6 +2,7 @@ package com.fitnesspro.feature.plans
 
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,21 +12,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.outlined.Image
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,7 +43,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.TextButton
 import com.fitnesspro.core.designsystem.component.FitnessTopAppBar
 import androidx.compose.runtime.Composable
@@ -47,7 +57,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -58,13 +71,20 @@ import com.fitnesspro.core.common.navigation.NavResults
 import com.fitnesspro.core.designsystem.R
 import com.fitnesspro.core.designsystem.component.LabelChip
 import com.fitnesspro.core.designsystem.component.LoadingState
+import com.fitnesspro.core.designsystem.component.roleContainerColor
+import com.fitnesspro.core.designsystem.hintRes
 import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.domain.calculator.RepsRange
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.domain.repository.PlanRepository
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.ExerciseSnapshot
+import com.fitnesspro.core.model.CardioActivity
+import com.fitnesspro.core.model.ExerciseFilter
 import com.fitnesspro.core.model.MajorGroup
+import com.fitnesspro.core.model.MuscleGroup
+import com.fitnesspro.core.model.roleBlocks
 import com.fitnesspro.core.data.media.MediaRegistrar
 import com.fitnesspro.core.model.MediaRef
 import com.fitnesspro.core.mediaui.ExerciseDetailSheet
@@ -80,6 +100,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -276,6 +297,9 @@ class PlanEditViewModel @Inject constructor(
             return
         }
         val sets = exercise.defaultSets.coerceIn(1, 30)
+        // 新动作继承列表末尾的角色：在主攻段末尾继续加就是主攻，
+        // 在"顺带"段末尾加就是顺带 —— 省掉一次手动改角色
+        val role = _uiState.value.exercises.lastOrNull()?.role ?: ExerciseRole.MAIN
         val item = PlanExerciseItem(
             id = nextTempId--,
             exercise = ExerciseSnapshot(
@@ -294,9 +318,33 @@ class PlanEditViewModel @Inject constructor(
             restSecondsOverride = null,
             notes = null,
             mediaOverride = null,
+            role = role,
         )
         _uiState.update {
             it.copy(exercises = it.exercises + item, errorMessage = null).markDirty()
+        }
+    }
+
+    /**
+     * 把一种内置有氧加进计划草稿。
+     *
+     * 有氧动作在动作库里是固定的 9 条（primaryMuscle = CARDIO），这里按名字对上 ——
+     * 名字来自 [CardioActivity] 枚举，与 core:database 的动作种子同源，
+     * 所以计划里这条动作的**类型**（次数 × 时长 / 距离 × 时长 / 仅时长）
+     * 一定与采集端一致，不会出现"计划里跳绳是距离"这种错位。
+     */
+    fun onAddCardio(activity: CardioActivity) {
+        viewModelScope.launch {
+            val cardio = exerciseRepository
+                .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
+                .first()
+                .firstOrNull { it.name == activity.seedName }
+            if (cardio == null) {
+                Timber.w("找不到内置有氧动作：%s", activity.seedName)
+                _uiState.update { it.copy(errorMessage = ERROR_CARDIO_NOT_FOUND) }
+                return@launch
+            }
+            addExerciseToDraft(cardio.id)
         }
     }
 
@@ -340,6 +388,21 @@ class PlanEditViewModel @Inject constructor(
                             },
                         )
                     }
+                },
+            ).markDirty()
+        }
+    }
+
+    /**
+     * 改动作角色（主攻 / 复习 / 顺带）。只改草稿，保存时随动作一起写库。
+     * 角色不参与排序：用户想让"复习"排在主攻前面也不会被重排，
+     * 训练页按角色变化插分区标题，顺序完全尊重用户的排列。
+     */
+    fun onUpdateRole(planExerciseId: Long, role: ExerciseRole) {
+        _uiState.update { state ->
+            state.copy(
+                exercises = state.exercises.map { item ->
+                    if (item.id == planExerciseId) item.copy(role = role) else item
                 },
             ).markDirty()
         }
@@ -470,6 +533,7 @@ class PlanEditViewModel @Inject constructor(
         const val NAME_ERROR_EMPTY = "计划名称不能为空"
         const val ERROR_SAVE_FAILED = "保存失败，请重试（改动尚未写入）"
         const val ERROR_EXERCISE_NOT_FOUND = "这个动作已不存在，请重新选择"
+        const val ERROR_CARDIO_NOT_FOUND = "没有找到这个有氧动作，请稍后重试"
     }
 }
 
@@ -482,6 +546,8 @@ fun PlanEditScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showExitDialog by remember { mutableStateOf(false) }
+    /** 「+ 有氧」弹窗：列出内置的 9 种有氧运动 */
+    var showCardioPicker by remember { mutableStateOf(false) }
 
     // 当前为哪个动作打开演示资源面板。null 表示面板关闭。
     var mediaSheetFor by remember { mutableStateOf<PlanExerciseItem?>(null) }
@@ -651,13 +717,29 @@ fun PlanEditScreen(
             }
 
             item(key = "add") {
-                OutlinedButton(
-                    onClick = onAddExercise,
-                    modifier = Modifier.fillMaxWidth(),
+                // 两个入口：动作库里挑（含力量/自重），或直接选一种内置有氧。
+                // 有氧单独给按钮，是因为它平时不在动作库的肌群筛选里，
+                // 靠搜索框打「跳绳」才能找到 —— 计划里想加有氧时这是最常见的诉求。
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.s),
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.height(FitnessTheme.spacing.xs))
-                    Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_detail_add_exercise))
+                    OutlinedButton(
+                        onClick = onAddExercise,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                        Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_detail_add_exercise))
+                    }
+                    OutlinedButton(
+                        onClick = { showCardioPicker = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.DirectionsRun, contentDescription = null)
+                        Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                        Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_add_cardio))
+                    }
                 }
             }
 
@@ -682,22 +764,35 @@ fun PlanEditScreen(
                 }
             }
 
-            items(state.exercises, key = { it.id }) { item ->
-                val index = state.exercises.indexOf(item)
-                EditableExerciseCard(
-                    item = item,
-                    canMoveUp = index > 0,
-                    canMoveDown = index < state.exercises.lastIndex,
-                    onMoveUp = { viewModel.onMove(index, -1) },
-                    onMoveDown = { viewModel.onMove(index, 1) },
-                    onRemove = { viewModel.onRemoveExercise(item.id) },
-                    onUpdateTarget = { sets, reps -> viewModel.onUpdateTarget(item.id, sets, reps) },
-                    onOpenMedia = { mediaSheetFor = item },
-                    onRelinkMedia = { relinkSheetFor = item },
-                    onOpenDetail = {
-                        viewModel.openExerciseDetail(item.exercise.definitionId)
-                    },
-                )
+            items(editRows(state.exercises), key = { it.key }) { row ->
+                when (row) {
+                    is EditRow.Section -> RoleSectionHeader(
+                        role = row.role,
+                        exerciseCount = row.exerciseCount,
+                        totalSets = row.totalSets,
+                    )
+                    is EditRow.Item -> {
+                        val item = row.item
+                        val index = state.exercises.indexOf(item)
+                        EditableExerciseCard(
+                            item = item,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < state.exercises.lastIndex,
+                            onMoveUp = { viewModel.onMove(index, -1) },
+                            onMoveDown = { viewModel.onMove(index, 1) },
+                            onRemove = { viewModel.onRemoveExercise(item.id) },
+                            onUpdateTarget = { sets, reps ->
+                                viewModel.onUpdateTarget(item.id, sets, reps)
+                            },
+                            onUpdateRole = { role -> viewModel.onUpdateRole(item.id, role) },
+                            onOpenMedia = { mediaSheetFor = item },
+                            onRelinkMedia = { relinkSheetFor = item },
+                            onOpenDetail = {
+                                viewModel.openExerciseDetail(item.exercise.definitionId)
+                            },
+                        )
+                    }
+                }
             }
 
             item(key = "bottom-space") { Spacer(Modifier.height(FitnessTheme.spacing.xl)) }
@@ -717,6 +812,44 @@ fun PlanEditScreen(
                 onNavigateBack()
             },
             onStay = { showExitDialog = false },
+        )
+    }
+
+    // 「+ 有氧」：列出内置的 9 种有氧运动。
+    // 副标题写清这组按什么计量（次数 / 距离 / 时长），用户在填处方前就知道
+    // 跳绳要填跳数、跑步要填时长，不会把 30 分钟填成 30 次。
+    if (showCardioPicker) {
+        AlertDialog(
+            onDismissRequest = { showCardioPicker = false },
+            title = { Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_cardio_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    CardioActivity.entries.forEach { activity ->
+                        ListItem(
+                            headlineContent = {
+                                Text(stringResource(activity.labelRes()))
+                            },
+                            supportingContent = {
+                                Text(
+                                    stringResource(
+                                        com.fitnesspro.feature.plans.R.string.plan_edit_cardio_measure,
+                                        stringResource(activity.measurement.hintRes()),
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                showCardioPicker = false
+                                viewModel.onAddCardio(activity)
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCardioPicker = false }) {
+                    Text(stringResource(com.fitnesspro.core.designsystem.R.string.common_cancel))
+                }
+            },
         )
     }
 
@@ -784,6 +917,46 @@ private fun ExitWithoutSavingDialog(
     )
 }
 
+/** 编辑页列表的一行：角色分区标题 / 可编辑动作卡 */
+private sealed interface EditRow {
+    val key: String
+
+    data class Section(
+        val role: ExerciseRole,
+        val exerciseCount: Int,
+        val totalSets: Int,
+        val blockIndex: Int,
+    ) : EditRow {
+        override val key: String = "section-${role.name}-$blockIndex"
+    }
+
+    data class Item(val item: PlanExerciseItem) : EditRow {
+        override val key: String = "item-${item.id}"
+    }
+}
+
+/**
+ * 编辑页也按角色插分区标题：用户在这里"搭结构"，标题要随改随见。
+ * 只有一个角色时平铺 —— 全是主攻时不插标题，避免每份计划都顶一个没信息量的"主攻"。
+ */
+private fun editRows(exercises: List<PlanExerciseItem>): List<EditRow> {
+    val blocks = exercises.roleBlocks { it.role }
+    if (blocks.size <= 1) return exercises.map { EditRow.Item(it) }
+    return buildList {
+        blocks.forEachIndexed { blockIndex, block ->
+            add(
+                EditRow.Section(
+                    role = block.role,
+                    exerciseCount = block.items.size,
+                    totalSets = block.items.sumOf { it.targetSets },
+                    blockIndex = blockIndex,
+                ),
+            )
+            block.items.forEach { add(EditRow.Item(it)) }
+        }
+    }
+}
+
 @Composable
 private fun EditableExerciseCard(
     item: PlanExerciseItem,
@@ -793,6 +966,7 @@ private fun EditableExerciseCard(
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     onUpdateTarget: (Int, String) -> Unit,
+    onUpdateRole: (ExerciseRole) -> Unit,
     onOpenMedia: () -> Unit,
     onOpenDetail: () -> Unit = {},
     onRelinkMedia: () -> Unit = {},
@@ -819,8 +993,6 @@ private fun EditableExerciseCard(
                         // 点动作名称查看动作详情（要领/器械/处方默认值）
                         modifier = Modifier.clickable(onClick = onOpenDetail),
                     )
-                    Spacer(Modifier.height(FitnessTheme.spacing.xs))
-                    LabelChip(stringResource(item.exercise.type.labelRes()))
                 }
 
                 // 无障碍友好的排序方式：拖拽之外必须提供按钮
@@ -857,6 +1029,17 @@ private fun EditableExerciseCard(
                 }
             }
 
+            // 类型与角色单独一行：动作名所在的列被 4 个图标按钮挤得很窄，
+            // 两个芯片塞进去必然被裁掉，所以放到整行宽度上
+            Spacer(Modifier.height(FitnessTheme.spacing.xs))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LabelChip(stringResource(item.exercise.type.labelRes()))
+                RolePicker(role = item.role, onSelect = onUpdateRole)
+            }
+
             Spacer(Modifier.height(FitnessTheme.spacing.s))
             Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.s)) {
                 // 组数：本地草稿态。之前的实现每次重组都从 state 回填，
@@ -880,15 +1063,85 @@ private fun EditableExerciseCard(
                     label = { Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_sets_label)) },
                     singleLine = true,
                 )
+                // 计时类动作（平板支撑）这个格子填的是秒数，标签跟着换，避免把 60 秒当成 60 次
+                val timed = item.exercise.type.usesDuration && !item.exercise.type.usesReps
                 OutlinedTextField(
                     value = RepsRange.parse(item.sets.firstOrNull()?.targetReps).display(),
                     onValueChange = { raw ->
                         onUpdateTarget(item.targetSets, RepsRange.normalize(raw))
                     },
                     modifier = Modifier.weight(1f),
-                    label = { Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_reps_label)) },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (timed) {
+                                    com.fitnesspro.feature.plans.R.string.plan_edit_seconds_label
+                                } else {
+                                    com.fitnesspro.feature.plans.R.string.plan_edit_reps_label
+                                },
+                            ),
+                        )
+                    },
                     placeholder = { Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_reps_hint)) },
                     singleLine = true,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 动作角色选择：芯片上显示当前角色，点开是三选一（每项带一句"这个角色怎么练"）。
+ *
+ * 为什么不是三个常驻 FilterChip：卡片里已经有类型、组数、次数三处控件，
+ * 再常驻三个角色选项会把卡片撑得很高，主次反而更难看。
+ */
+@Composable
+private fun RolePicker(role: ExerciseRole, onSelect: (ExerciseRole) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val description = stringResource(
+        com.fitnesspro.feature.plans.R.string.plan_edit_role_cd,
+        stringResource(role.labelRes()),
+    )
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(6.dp),
+            color = roleContainerColor(role),
+            modifier = Modifier.semantics { contentDescription = description },
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(role.labelRes()),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Icon(
+                    Icons.Filled.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            ExerciseRole.entries.forEach { candidate ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(stringResource(candidate.labelRes()))
+                            Text(
+                                text = stringResource(candidate.hintRes()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(candidate)
+                    },
                 )
             }
         }

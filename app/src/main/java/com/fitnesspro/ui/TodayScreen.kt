@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +71,8 @@ import com.fitnesspro.core.domain.repository.ScheduleRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.time.TimeProvider
+import com.fitnesspro.feature.workout.cardio.CardioSnapshot
+import com.fitnesspro.feature.workout.cardio.CardioTrackerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
@@ -75,6 +81,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -102,6 +109,17 @@ data class DayPlanSummary(
     val plans: List<DayPlanSummaryItem>,
     /** 该日期有已完成的自由训练（空手开练），弹层追加"自由训练 · 已完成"条目 */
     val freestyleDone: Boolean = false,
+    /** 自由训练当天实际完成的动作与组数（从历史会话明细聚合，不是计划处方） */
+    val freestyle: FreestyleDaySummary? = null,
+)
+
+/** 自由训练小结：一次或多次空手开练合并成一份"实际练了什么" */
+data class FreestyleDaySummary(
+    val totalSets: Int,
+    val exerciseCount: Int,
+    val exercises: List<DayPlanExerciseRow>,
+    val volumeKg: Double,
+    val durationSeconds: Int,
 )
 
 /** 单张计划卡的"日视图"详情：只装载点击时需要的字段（名字 + 动作 + 肌群） */
@@ -161,10 +179,14 @@ class TodayViewModel @Inject constructor(
     private val sessionManager: WorkoutSessionManager,
     private val settings: SettingsRepository,
     private val time: TimeProvider,
+    private val cardioState: CardioTrackerState,
 ) : ViewModel() {
 
     private val starting = MutableStateFlow(false)
     val messageRes = MutableStateFlow<Int?>(null)
+
+    /** 有氧采集的实时快照：日历下方的入口卡片据此显示"正在记录" */
+    val cardioSnapshot: StateFlow<CardioSnapshot> = cardioState.snapshot
 
     /**
      * 周视图小结面板状态：点击周几 → 用本地缓存的 `TodayPlanItem` 立刻生成骨架展示，
@@ -175,14 +197,29 @@ class TodayViewModel @Inject constructor(
      *  - `_daySummaryDetails` 跟随 `_daySummaryBase`，用 flatMapLatest 拉详情。
      * UI 把两者 combine 成 `DayPlanSummary`。
      */
-    private data class DaySummaryRequest(val weekday: Int, val items: List<TodayPlanItem>)
+    private data class DaySummaryRequest(
+        val weekday: Int,
+        val epochDay: Long,
+        val items: List<TodayPlanItem>,
+    )
 
     private val _daySummaryBase = MutableStateFlow<DaySummaryRequest?>(null)
 
-    private val _daySummaryDetails: StateFlow<Map<Long, DayPlanDetailPayload>> =
+    /**
+     * 详情加载结果。`loaded` 必须与「有没有数据」分开：
+     * 只有自由训练、没有排程计划的那天，plans 是空 map，以前用 `details.isEmpty()`
+     * 判断"还在加载"会永远转圈，连自由训练条目都出不来。
+     */
+    private data class DaySummaryDetails(
+        val plans: Map<Long, DayPlanDetailPayload> = emptyMap(),
+        val freestyle: FreestyleDaySummary? = null,
+        val loaded: Boolean = false,
+    )
+
+    private val _daySummaryDetails: StateFlow<DaySummaryDetails> =
         _daySummaryBase.flatMapLatest { req ->
             if (req == null) {
-                kotlinx.coroutines.flow.flowOf(emptyMap())
+                kotlinx.coroutines.flow.flowOf(DaySummaryDetails())
             } else {
                 kotlinx.coroutines.flow.flow {
                     // flow builder 内没有 CoroutineScope，需要显式包一层 coroutineScope 才能并发 async
@@ -210,13 +247,59 @@ class TodayViewModel @Inject constructor(
                             }
                         }.awaitAll()
                     }.toMap()
-                    emit(map)
+                    emit(
+                        DaySummaryDetails(
+                            plans = map,
+                            freestyle = loadFreestyleSummary(req.epochDay),
+                            loaded = true,
+                        ),
+                    )
                 }
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DaySummaryDetails())
+
+    /**
+     * 自由训练没有计划处方可查，只能从历史会话里反推"实际完成了什么"。
+     *
+     * 按当天完成的自由训练会话（planId == null）逐个取 SessionDetail，
+     * 再按动作名合并组数 —— 一天开两次自由训练也会汇总成一份，而不是列两遍。
+     */
+    private suspend fun loadFreestyleSummary(epochDay: Long): FreestyleDaySummary? {
+        val from = time.startOfDayEpochMs(epochDay)
+        val to = time.startOfDayEpochMs(epochDay + 1)
+        val sessions = workoutRepository.observeHistoryInRange(from, to).first()
+            .filter {
+                it.planId == null &&
+                    it.status == com.fitnesspro.core.model.SessionStatus.COMPLETED &&
+                    it.deletedAt == null
+            }
+        if (sessions.isEmpty()) return null
+
+        val details = sessions.mapNotNull { id ->
+            runCatching { sessionManager.getSessionDetail(id.id) }.getOrNull()
+        }
+        val rows = details.flatMap { it.exercises }
+            .groupBy { it.name }
+            .map { (name, exercises) ->
+                DayPlanExerciseRow(
+                    name = name,
+                    targetSets = exercises.sumOf { it.completedWorkingSets },
+                    targetReps = null,
+                    muscle = null,
+                )
+            }
+            .sortedByDescending { it.targetSets }
+        return FreestyleDaySummary(
+            totalSets = details.sumOf { it.totalSets },
+            exerciseCount = rows.size,
+            exercises = rows,
+            volumeKg = details.sumOf { it.totalVolumeKg },
+            durationSeconds = details.sumOf { it.durationSeconds },
+        )
+    }
 
     /** 把"是否打开 + 已加载的详情"打包成单个流，给 5-arg combine 用 */
-    private val daySummaryFlow: kotlinx.coroutines.flow.Flow<Pair<DaySummaryRequest?, Map<Long, DayPlanDetailPayload>>> =
+    private val daySummaryFlow: kotlinx.coroutines.flow.Flow<Pair<DaySummaryRequest?, DaySummaryDetails>> =
         _daySummaryBase.combine(_daySummaryDetails) { req, details -> req to details }
 
     private data class DayPlanDetailPayload(
@@ -239,7 +322,7 @@ class TodayViewModel @Inject constructor(
         // 该日有自由训练完成时也允许打开（即使没有排程计划）
         val hasFreestyle = date in uiState.value.freestyleDays
         if (items.isEmpty() && !hasFreestyle) return  // 既没排程也没练过的天直接忽略
-        _daySummaryBase.value = DaySummaryRequest(weekday, items)
+        _daySummaryBase.value = DaySummaryRequest(weekday, date, items)
     }
 
     /** 关闭小结面板 */
@@ -339,8 +422,9 @@ class TodayViewModel @Inject constructor(
                 weekdayLabel = WEEKDAY_LABELS[req.weekday - 1],
                 dateLabel = dateLabel(date),
                 freestyleDone = date in data.freestyleDays,
+                freestyle = details.freestyle,
                 plans = req.items.map { item ->
-                    val payload = details[item.planId]
+                    val payload = details.plans[item.planId]
                     DayPlanSummaryItem(
                         planId = item.planId,
                         name = item.name,
@@ -354,7 +438,7 @@ class TodayViewModel @Inject constructor(
                 },
             )
         }
-        val isDaySummaryLoading = summaryReq != null && details.isEmpty()
+        val isDaySummaryLoading = summaryReq != null && !details.loaded
 
         TodayUiState(
             isLoading = false,
@@ -414,6 +498,8 @@ fun TodayScreen(
     onOpenLibrary: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenSettings: () -> Unit,
+    /** 打开独立的有氧采集页 */
+    onOpenCardio: () -> Unit = {},
     viewModel: TodayViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -579,11 +665,19 @@ fun TodayScreen(
             }
 
             item(key = "week-header") {
-                Text(
-                    stringResource(R.string.today_week_header),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = FitnessTheme.spacing.s),
-                )
+                Column(Modifier.padding(top = FitnessTheme.spacing.s)) {
+                    Text(
+                        stringResource(R.string.today_week_header),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    // 一周里还有 3 个全休日：把处方里的恢复安排也写清楚，
+                    // 免得周视图空白列被误读成"排程没导入"
+                    Text(
+                        stringResource(R.string.today_week_rest_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             item(key = "week") {
@@ -593,6 +687,8 @@ fun TodayScreen(
                         todayWeekday = state.todayWeekday,
                         todayEpochDay = state.todayEpochDay,
                         completedDays = state.completedDays,
+                        // 排程之外的自由训练也要出现在本周视图里，用玫红与计划色区分
+                        freestyleDays = state.freestyleDays,
                         onOpenPlan = onOpenPlan,
                         onDayClick = { weekday -> viewModel.openDaySummary(weekday) },
                     )
@@ -626,6 +722,15 @@ fun TodayScreen(
                         )
                     }
                 }
+            }
+
+            // 有氧入口就放在日历（本周排程 + 训练日历）下方，跟排程紧挨着：
+            // 用户看今天练什么时顺手就能开一段跑步/骑行，不用再进训练执行页翻列表。
+            item(key = "cardio-entry") {
+                CardioEntryCard(
+                    snapshotFlow = viewModel.cardioSnapshot,
+                    onOpen = onOpenCardio,
+                )
             }
         }
     }
@@ -824,6 +929,7 @@ private fun WeekOverview(
     todayWeekday: Int,
     todayEpochDay: Long,
     completedDays: Map<Long, Set<Long>>,
+    freestyleDays: Set<Long> = emptySet(),
     onOpenPlan: (Long) -> Unit,
     onDayClick: (Int) -> Unit,
 ) {
@@ -836,15 +942,16 @@ private fun WeekOverview(
             val weekday = index + 1
             val plans = weekPlans[weekday].orEmpty()
             val isToday = weekday == todayWeekday
-            // 该列对应日期：只要有计划的训练已完成，整列色条变绿（强调色）
+            // 该列对应日期：计划的完成状态与"排程外自由训练"都按日期归属
             val epochDay = todayEpochDay + (weekday - todayWeekday)
             val dayCompleted = plans.any { epochDay in completedDays[it.planId].orEmpty() }
-            // 整个列可点击：当天有排程 → 弹小结；没有 → 什么都不做（让用户自己明白"空的"）
+            val hasFreestyle = epochDay in freestyleDays
+            // 自由训练也算"这天练过"：列可点击，点开能看到玫红色的自由训练条目
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = plans.isNotEmpty()) { onDayClick(weekday) }
+                    .clickable(enabled = plans.isNotEmpty() || hasFreestyle) { onDayClick(weekday) }
                     .padding(vertical = FitnessTheme.spacing.xs),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -882,6 +989,25 @@ private fun WeekOverview(
                                     if (planCompleted) CompletedGreen else stripeColor(plan.colorHex),
                                     RoundedCornerShape(4.dp),
                                 ),
+                        )
+                    }
+                    // 排程之外的自由训练：单独一根玫红条，表示"这天练过，但不属于任何计划"
+                    if (hasFreestyle) {
+                        Box(
+                            Modifier
+                                .size(width = 24.dp, height = 8.dp)
+                                .background(FitnessTheme.colors.freestyleAccent, RoundedCornerShape(4.dp)),
+                        )
+                    }
+                    // 预置计划里周三/周五/周日是全休日：没有排程就显式标"休"，
+                    // 而不是留一片空白让人以为排程丢了。
+                    if (plans.isEmpty() && !hasFreestyle && !dayCompleted) {
+                        val restHint = stringResource(R.string.today_week_rest_hint)
+                        Text(
+                            text = stringResource(R.string.today_week_rest),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.clearAndSetSemantics { contentDescription = restHint },
                         )
                     }
                 }
@@ -961,6 +1087,16 @@ private fun DayPlanSummarySheet(
                     androidx.compose.material3.CircularProgressIndicator()
                 }
             } else {
+                // 多个计划绑在同一天时内容远超一屏：列表区独立滚动，「周X · 训练计划」
+                // 的抬头固定不动 —— 用户手动下滑/返回关闭弹层，而不是把标题滚没。
+                // weight(1f, fill = false)：占满剩余高度但不强行撑满，
+                // 内容不足一屏时弹层仍按内容高度收缩。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                 Spacer(Modifier.height(FitnessTheme.spacing.m))
                 summary.plans.forEachIndexed { index, plan ->
                     if (index > 0) Spacer(Modifier.height(FitnessTheme.spacing.m))
@@ -971,31 +1107,79 @@ private fun DayPlanSummarySheet(
                         onOpen = { onOpenPlan(plan.planId) },
                     )
                 }
-                // 当天有已完成的自由训练（空手开练）→ 追加"自由训练 · 已完成"只读条目
-                if (summary.freestyleDone) {
+                // 当天有已完成的自由训练（空手开练）→ 展示实际完成的动作与组数。
+                // 数据来自历史会话明细而不是计划处方，所以这里没有"开始/查看计划"按钮。
+                val freestyle = summary.freestyle
+                if (summary.freestyleDone || freestyle != null) {
                     Spacer(Modifier.height(FitnessTheme.spacing.m))
-                    SoftCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
+                    SoftCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
                                 Modifier
-                                    .size(width = 5.dp, height = 36.dp)
-                                    .background(CompletedGreen, RoundedCornerShape(3.dp)),
-                            )
-                            Spacer(Modifier.width(FitnessTheme.spacing.s))
-                            Text(
-                                text = stringResource(R.string.today_freestyle_completed_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = stringResource(R.string.today_day_summary_completed),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = CompletedGreen,
-                            )
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = FitnessTheme.spacing.s,
+                                        end = FitnessTheme.spacing.s,
+                                        top = FitnessTheme.spacing.m,
+                                        bottom = FitnessTheme.spacing.s,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(width = 5.dp, height = 36.dp)
+                                        .background(CompletedGreen, RoundedCornerShape(3.dp)),
+                                )
+                                Spacer(Modifier.width(FitnessTheme.spacing.s))
+                                Text(
+                                    text = stringResource(R.string.today_freestyle_completed_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = stringResource(R.string.today_day_summary_completed),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CompletedGreen,
+                                )
+                            }
+                            if (freestyle != null) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.today_freestyle_summary,
+                                        freestyle.exerciseCount,
+                                        freestyle.totalSets,
+                                        formatVolume(freestyle.volumeKg),
+                                        freestyle.durationSeconds / 60,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = FitnessTheme.spacing.s),
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = FitnessTheme.spacing.s),
+                                ) {
+                                    freestyle.exercises.forEachIndexed { i, ex ->
+                                        if (i > 0) {
+                                            androidx.compose.material3.HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant
+                                                    .copy(alpha = 0.4f),
+                                            )
+                                        }
+                                        DayPlanExerciseRow(row = ex)
+                                    }
+                                }
+                                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                            }
                         }
                     }
+                }
                 }
             }
         }
@@ -1193,4 +1377,65 @@ private fun muscleChipColors(muscle: com.fitnesspro.core.model.MuscleGroup): Pai
     val bg = color.copy(alpha = 0.18f)
     val fg = color
     return bg to fg
+}
+
+/**
+ * 日历下方的有氧入口。
+ *
+ * 位置刻意跟「本周排程 / 训练日历」紧挨着：看今天练什么的时候顺手就能开一段
+ * 跑步或骑行，不用先进训练执行页再翻到列表底部。点进去是独立全屏采集页，
+ * 结束时自成一条训练记录（没有已开始的会话时由页面自己创建并收尾）。
+ *
+ * 快照订阅放在卡片内部：前台服务每秒推一次数据，若在页面顶层 collect 会让
+ * 整张今日页每秒重组。
+ */
+@Composable
+private fun CardioEntryCard(
+    snapshotFlow: StateFlow<CardioSnapshot>,
+    onOpen: () -> Unit,
+) {
+    val snapshot by snapshotFlow.collectAsStateWithLifecycle()
+    SoftCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onOpen,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(FitnessTheme.spacing.s))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.today_cardio_entry),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    stringResource(R.string.today_cardio_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (snapshot.isTracking) {
+                    Text(
+                        stringResource(
+                            R.string.today_cardio_recording,
+                            "%.2f".format(snapshot.distanceMeters / 1000.0),
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Text(
+                "›",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

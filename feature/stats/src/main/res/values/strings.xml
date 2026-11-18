@@ -2,6 +2,19 @@
 <resources>
     <string name="stats_title">统计</string>
 
+    <!-- 训练记录页 -->
+    <string name="records_title">训练记录</string>
+    <string name="records_section_best">动作纪录榜</string>
+    <string name="records_section_duration">训练时长排行</string>
+    <string name="records_section_timeline">破纪录时间线</string>
+    <string name="records_empty">还没有可以展示的记录，完成一次训练后再来看看</string>
+    <string name="records_best_weight">最佳 %1$s %2$s × %3$d</string>
+    <string name="records_best_distance">最远 %1$s m</string>
+    <string name="records_best_reps">最多次数 %1$d</string>
+    <string name="records_duration_line">%1$s · %2$d 分钟 · %3$d 组</string>
+    <string name="records_entry_title">训练记录</string>
+    <string name="records_entry_desc">动作纪录榜、时长排行与破纪录时间线</string>
+
     <!-- 概览 -->
     <string name="stats_overview">概览</string>
     <string name="stats_week_sessions">本周训练</string>

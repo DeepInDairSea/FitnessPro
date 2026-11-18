@@ -5,6 +5,8 @@
     <string name="channel_rest_running_desc">显示组间休息的倒计时，静默不打扰</string>
     <string name="channel_rest_finished_name">休息结束提醒</string>
     <string name="channel_rest_finished_desc">休息结束时震动或提示音</string>
+    <string name="channel_rest_ringing_name">休息提示音播放中</string>
+    <string name="channel_rest_ringing_desc">响铃期间显示"停止响铃"，声音由应用显式播放</string>
     <string name="channel_reminder_name">训练提醒</string>
     <string name="channel_reminder_desc">按你设置的星期提醒开始训练</string>
     <string name="channel_pr_name">个人纪录</string>
@@ -44,18 +46,89 @@
 
     <!-- 休息计时 -->
     <string name="rest_timer_title">组间休息</string>
-    <string name="rest_timer_remaining_format">剩余 %1$d:%2$02d</string>
+    <!-- 通知正文只在发出时构建一次，不能写"剩余"（那会永远停在初始值）。
+         顶部 Chronometer 才是实时倒计时，这里写本次休息的总时长 -->
+    <string name="rest_timer_total_format">本次休息 %1$d:%2$02d</string>
     <string name="rest_timer_paused">已暂停</string>
     <string name="rest_finished_title">休息结束，开始下一组</string>
     <string name="rest_finished_next_set_hint">下一组 %1$s</string>
+    <!-- 语音播报内容：只念下一组处方，不念"休息结束"（提示音已经表达了这件事） -->
+    <string name="rest_finished_tts">下一组，%1$s</string>
     <string name="rest_skip">跳过休息</string>
+    <string name="rest_stop_sound">停止响铃</string>
+    <string name="rest_ringing_title">休息结束提示音</string>
+    <string name="rest_ringing_text">点此停止，或在训练页点「停止响铃」</string>
     <string name="rest_add_30s">+30 秒</string>
     <string name="rest_pause">暂停</string>
     <string name="rest_resume">继续</string>
     <string name="rest_minus_15s">-15 秒</string>
     <string name="rest_add_15s">+15 秒</string>
 
+    <!-- 训练语音教练：一句只带一个指令，避免长句盖住训练节奏 -->
+    <string name="voice_exercise_intro">%1$s，共 %2$d 组。上次 %3$s。现在开始第 %4$d 组</string>
+    <string name="voice_exercise_intro_no_history">%1$s，共 %2$d 组，首次记录。现在开始第 %3$d 组</string>
+    <string name="voice_set_start">现在开始第 %1$d 组</string>
+    <string name="voice_set_done_rest">第 %1$d 组完成，休息 %2$d 秒</string>
+    <string name="voice_set_done_no_rest">第 %1$d 组完成，继续下一组</string>
+    <string name="voice_last_record_with_weight">%1$s × %2$d 次</string>
+    <string name="voice_last_record_reps">%1$d 次</string>
+    <string name="voice_last_record_distance">%1$s 公里</string>
+
+    <!-- 有氧采集 -->
+    <string name="workout_add_cardio">+ 有氧</string>
+    <string name="cardio_channel_name">有氧运动记录</string>
+    <string name="cardio_channel_desc">持续显示距离、时长与速度，保证息屏时 GPS 不被系统停止</string>
+    <string name="cardio_notification_title">%1$s · %2$s km</string>
+    <string name="cardio_notification_body">%1$s · %2$s km/h · %3$d 步</string>
+    <string name="cardio_notification_title_reps">%1$s · %2$d 次</string>
+    <string name="cardio_notification_body_reps">%1$s · %2$d 次/分</string>
+    <string name="cardio_notification_title_time">%1$s · %2$s</string>
+    <string name="cardio_notification_body_time">用时 %1$s</string>
+    <string name="cardio_estimated_suffix">（步数估算）</string>
+    <string name="cardio_stop">停止</string>
+
+    <string name="cardio_section">有氧记录</string>
+    <string name="cardio_pick_activity">运动类型</string>
+    <string name="cardio_start">开始记录</string>
+    <string name="cardio_finish">结束并填入本组</string>
+    <string name="cardio_pause">暂停</string>
+    <string name="cardio_resume">继续</string>
+    <string name="cardio_hud_distance">距离</string>
+    <string name="cardio_hud_duration">时长</string>
+    <string name="cardio_hud_pace">配速</string>
+    <string name="cardio_hud_speed">速度</string>
+    <string name="cardio_hud_steps">步数</string>
+    <string name="cardio_hud_accuracy">GPS 精度</string>
+    <string name="cardio_hud_reps">跳数</string>
+    <string name="cardio_hud_cadence">频率</string>
+    <string name="cardio_waiting_gps">等待 GPS 信号…</string>
+    <string name="cardio_estimated_hint">室内无 GPS，距离按步数估算</string>
+    <string name="cardio_permission_rationale">记录轨迹、步数与速度需要「位置信息」和「身体活动」权限；拒绝后仍可手动填写距离与时长。</string>
+    <string name="cardio_permission_denied">权限未授予，本次只记录时长（可手动填距离）</string>
+    <string name="cardio_distance_km">%1$s km</string>
+    <string name="cardio_speed_kmh">%1$s km/h</string>
+    <string name="cardio_pace_value">%1$d:%2$02d /km</string>
+    <string name="cardio_accuracy_value">±%1$d m</string>
+    <string name="cardio_reps_value">%1$d 次</string>
+    <string name="cardio_cadence_value">%1$d 次/分</string>
+    <!-- 计量维度提示：跳绳按次数、划船机/游泳只有时长，都不能说成距离 -->
+    <string name="cardio_measurement_reps_hint">跳数由计步传感器估算，不是精确计数</string>
+    <string name="cardio_measurement_time_hint">该项运动目前没有可靠的距离来源（无 GPS / 计步），只记录时长</string>
+
+    <!-- 独立有氧采集页 -->
+    <string name="cardio_session_title">有氧运动</string>
+    <string name="cardio_session_finish">结束并保存</string>
+    <string name="cardio_session_pace">当前配速</string>
+    <string name="cardio_session_max_speed">最高速度</string>
+    <string name="cardio_status_moving">运动中 · 数据实时更新</string>
+    <string name="cardio_status_still">已静止 · 距离、配速与步数已冻结</string>
+    <string name="cardio_exit_title">结束本次记录？</string>
+    <string name="cardio_exit_body">当前还在记录，退出会丢弃这段数据。</string>
+    <string name="cardio_save_failed">保存失败，请重试</string>
+
     <!-- 训练页 -->
+    <string name="workout_stop_alert">停止响铃 / 震动</string>
+    <string name="workout_stop_alert_desc">提示播放中，点此立即结束</string>
     <string name="workout_title">训练中</string>
     <string name="workout_free_training">自由训练</string>
     <string name="workout_finish">结束训练</string>
@@ -69,9 +142,18 @@
     <string name="workout_progress">%1$d / %2$d 组</string>
     <string name="workout_exercise_done_badge">已完成目标</string>
     <string name="workout_target_sets">目标 %1$d 组</string>
+    <!-- 角色分区标题右侧的规模摘要：主攻 4 个动作 · 14 组 -->
+    <string name="workout_role_summary">%1$d 个动作 · %2$d 组</string>
     <string name="workout_rest_seconds">组间休息 %1$d 秒</string>
     <string name="workout_last_time">上次：%1$s</string>
+    <string name="workout_last_best">上次最好：%1$s</string>
+    <string name="workout_last_max_weight">上次最大重量：%1$s</string>
+    <string name="workout_last_max_volume">上次最大容量：%1$s kg</string>
+    <string name="workout_last_max_distance">上次最远距离：%1$s m</string>
+    <string name="workout_last_max_duration">上次最长时间：%1$d 秒</string>
     <string name="workout_no_history">首次记录该动作</string>
+    <string name="workout_exact_alarm_hint">开启精确闹钟，息屏后也能准时响铃</string>
+    <string name="workout_exact_alarm_action">去开启</string>
     <string name="workout_complete_set">完成一组</string>
     <string name="workout_skip_set">跳过本组</string>
     <string name="workout_add_set">加一组</string>
@@ -85,7 +167,9 @@
     <string name="workout_replace_exercise">替换动作</string>
     <string name="workout_add_exercise">添加动作</string>
     <string name="workout_set_label">第 %1$d 组</string>
-    <string name="workout_weight_label">重量</string>
+    <string name="workout_weight_label">重量 (%1$s)</string>
+    <string name="workout_weight_unit">重量单位</string>
+    <string name="workout_weight_unit_follow">跟随设置</string>
     <string name="workout_reps_label">次数</string>
     <string name="workout_duration_label">时长（秒）</string>
     <string name="workout_distance_label">距离（米）</string>
@@ -106,12 +190,47 @@
     <string name="workout_resume_abandon">放弃并新建</string>
 
     <!-- 自重动作负荷 -->
-    <string name="workout_weight_added_label">附加负重 (kg)</string>
-    <string name="workout_bodyweight_load_hint">有效负荷 ≈ %1$s kg（体重 %2$s × %3$s + 负重 %4$s）</string>
+    <string name="workout_weight_added_label">附加负重 (%1$s)</string>
+    <string name="workout_bodyweight_load_hint">有效负荷 ≈ %1$s（体重 %2$s × %3$s + 负重 %4$s）</string>
     <string name="workout_bodyweight_need_weight">记录体重后可精确计算自重动作的负荷与消耗（身体页）</string>
     <string name="workout_set_bodyweight">本次体重</string>
     <string name="workout_set_bodyweight_title">本次训练体重</string>
-    <string name="workout_set_bodyweight_label">体重 (kg)</string>
+    <string name="workout_set_bodyweight_label">体重 (%1$s)</string>
+
+    <!-- 历史最佳 / 动作操作 -->
+    <string name="workout_best_weight">最佳 %1$s × %2$d</string>
+    <string name="workout_best_distance">最远 %1$s m</string>
+    <string name="workout_best_duration">最久 %1$ds</string>
+    <string name="workout_best_reps">最多次数 %1$d</string>
+    <string name="workout_edit_rest">组间休息</string>
+    <string name="workout_edit_rest_title">调整组间休息</string>
+    <!-- 训练中快速调整组数 / 次数 / 休息，可选记住 -->
+    <string name="workout_quick_edit">快速调整</string>
+    <string name="workout_quick_edit_title">快速调整训练量</string>
+    <string name="workout_quick_edit_hint">只调整这个动作的待完成组，已记录的组不会删除。</string>
+    <string name="workout_quick_edit_sets">组数</string>
+    <string name="workout_quick_edit_reps">每组目标次数</string>
+    <string name="workout_quick_edit_reps_hint">可填区间，如 8-12；留空保持原处方</string>
+    <string name="workout_quick_edit_rest">组间休息（秒）</string>
+    <string name="workout_quick_edit_persist">以后也按这个（记住）</string>
+    <string name="workout_quick_edit_persist_hint">不勾选：只影响本次训练。勾选：记为该动作的下次默认值，计划、动作库和历史记录都不改动。</string>
+    <string name="workout_quick_edit_no_persist">这个动作没有关联动作库记录，无法记住；本次调整仍会生效。</string>
+    <string name="workout_quick_edit_clear">清除记住的设定（恢复计划默认）</string>
+    <!-- 训练中编辑动作备注 / 演示资源 -->
+    <string name="workout_edit_notes">编辑备注</string>
+    <string name="workout_edit_media">演示资源</string>
+    <string name="workout_edit_notes_title">%1$s · 备注</string>
+    <string name="workout_edit_notes_label">护具、身体感受、下次注意什么…</string>
+    <string name="workout_rest_seconds_label">休息时长（秒）</string>
+    <string name="workout_move_up">上移</string>
+    <string name="workout_move_down">下移</string>
+    <string name="workout_undo_last_set">撤销上一组</string>
+    <string name="workout_focus_mode">专注记录</string>
+    <string name="workout_focus_banner">专注模式 · 只显示当前动作，完成后自动进入下一个</string>
+    <string name="workout_focus_exit">退出专注</string>
+    <string name="workout_delete_exercise">删除本动作</string>
+    <string name="workout_delete_exercise_title">删除本动作？</string>
+    <string name="workout_delete_exercise_message">「%1$s」及其已记录的组会一起删除，并回滚该动作由此产生的纪录。</string>
 
     <!-- 结束与总结 -->
     <string name="workout_finish_incomplete_title">还有未完成的组</string>
@@ -120,6 +239,8 @@
     <string name="summary_duration">训练时长</string>
     <string name="summary_volume">总容量</string>
     <string name="summary_calories">消耗</string>
+    <string name="summary_calorie_mode_work">做功口径 · 只计算实际做功时间，不含组间休息</string>
+    <string name="summary_calorie_mode_session">整场口径 · 总时长 × MET，含组间休息</string>
     <string name="summary_calories_value">%1$d kcal</string>
     <string name="summary_estimation_l1">估算精度：基于体成分与训练容量 ★★★★★</string>
     <string name="summary_estimation_l2">估算精度：基于身体数据与训练容量 ★★★★☆</string>

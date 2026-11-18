@@ -225,6 +225,24 @@ class ExerciseRepositoryImpl @Inject constructor(
     override suspend fun setFavorite(id: Long, favorite: Boolean): Outcome<Unit> =
         runCatchingOutcomeSuspend { exerciseDao.setFavorite(id, favorite, time.nowEpochMs()) }
 
+    /**
+     * 自定义排序：读取"当前显示顺序"后整体重排为 10/20/30…
+     * 必须整表重写而不是只改两行 —— 初次排序时所有行都是 0，只交换两行仍然是全部为 0，
+     * 顺序不会发生任何变化。
+     */
+    override suspend fun moveExercise(exerciseId: Long, delta: Int): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            val ordered = exerciseDao.getAllActiveOrdered().toMutableList()
+            val from = ordered.indexOfFirst { it.id == exerciseId }
+            if (from < 0) return@runCatchingOutcomeSuspend
+            val to = (from + delta).coerceIn(0, ordered.lastIndex)
+            if (from == to) return@runCatchingOutcomeSuspend
+            ordered.add(to, ordered.removeAt(from))
+            ordered.forEachIndexed { index, item ->
+                exerciseDao.setSortOrder(item.id, (index + 1) * 10)
+            }
+        }
+
     override suspend fun archive(id: Long): Outcome<Unit> =
         runCatchingOutcomeSuspend { exerciseDao.archive(id, time.nowEpochMs()) }
 

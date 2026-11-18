@@ -45,7 +45,9 @@ object VolumeCalculator {
             ExerciseType.WEIGHT_DISTANCE_TIME -> weight * (set.distanceMeters ?: 0.0)
 
             // 纯时间 / 纯距离动作没有"重量容量"概念，单独统计总时长
-            ExerciseType.TIME, ExerciseType.DISTANCE_TIME -> 0.0
+            // 跳绳等「次数 × 时长」有氧不计入重量容量：没有负重，
+            // 按 REPS_ONLY 那样乘体重只会把肌群容量统计冲歪
+            ExerciseType.TIME, ExerciseType.DISTANCE_TIME, ExerciseType.REPS_TIME -> 0.0
         }
     }
 

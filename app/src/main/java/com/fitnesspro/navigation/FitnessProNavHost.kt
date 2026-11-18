@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavHostController
 import com.fitnesspro.core.mediaui.MediaPlayerScreen
+import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.MediaRef
 import com.fitnesspro.core.model.MediaType
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -80,7 +81,9 @@ import com.fitnesspro.feature.settings.PrivacyPolicyScreen
 import com.fitnesspro.feature.settings.SettingsScreen
 import com.fitnesspro.feature.workout.WorkoutScreen
 import com.fitnesspro.feature.workout.WorkoutSummaryScreen
+import com.fitnesspro.feature.workout.cardio.CardioSessionScreen
 import com.fitnesspro.onboarding.OnboardingScreen
+import com.fitnesspro.feature.stats.RecordsScreen
 import com.fitnesspro.ui.DataScreen
 import com.fitnesspro.ui.DataSegment
 import com.fitnesspro.ui.LibrarySegment
@@ -104,6 +107,13 @@ import com.fitnesspro.ui.UnifiedRecycleBinScreen
 fun FitnessProNavHost(
     /** 首次启动（未完成引导）时为 true，由 MainActivity 根据设置判定 */
     showOnboarding: Boolean = false,
+    /**
+     * 从休息/响铃通知点进来时带上"要打开的训练会话 id"。
+     *
+     * 用户从状态栏点通知的意图是"接着练"，不是"回到首页做选择"，
+     * 所以这里直接落到训练页，不再走首页的草稿恢复弹窗。
+     */
+    startWorkoutSessionId: Long? = null,
     navController: NavHostController = rememberNavController(),
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -125,6 +135,17 @@ fun FitnessProNavHost(
         if (showOnboarding && !onboardingHandled) {
             onboardingHandled = true
             navController.navigate(ROUTE_ONBOARDING)
+        }
+    }
+
+    // 从通知点进来：直接打开训练页。handled 防止旋转/重组时重复入栈。
+    var workoutHandled by remember { mutableStateOf(false) }
+    LaunchedEffect(startWorkoutSessionId) {
+        val sessionId = startWorkoutSessionId ?: return@LaunchedEffect
+        if (workoutHandled) return@LaunchedEffect
+        workoutHandled = true
+        navController.navigate("$ROUTE_WORKOUT_PREFIX/$sessionId") {
+            launchSingleTop = true
         }
     }
 
@@ -216,6 +237,8 @@ fun FitnessProNavHost(
                         launchSingleTop = true
                     }
                 },
+                // 个人纪录 → 纪录榜（PR 时间线），而不是只有肌群/趋势的统计页
+                onOpenRecords = { navController.navigate(ROUTE_RECORDS) },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
             )
         }
@@ -250,6 +273,15 @@ fun FitnessProNavHost(
                 },
                 onOpenSchedule = { navController.navigate(ROUTE_SCHEDULE) },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                // 有氧入口在「训练」tab 日历下方。此时还没有进行中的训练会话，
+                // sessionId 传 0，独立页结束时自己建一次训练并完成，自成一条历史记录。
+                onOpenCardio = {
+                    navController.navigate(
+                        "$ROUTE_CARDIO_SESSION/0?activity=${CardioActivity.OUTDOOR_RUN.name}",
+                    ) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 
@@ -329,7 +361,13 @@ fun FitnessProNavHost(
                 onSessionClick = { id -> navController.navigate("$ROUTE_SESSION_DETAIL/$id") },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                 onOpenTrash = { navController.navigate("$ROUTE_RECYCLE_BIN/${TrashType.HISTORY.routeValue}") },
+                onOpenRecords = { navController.navigate(ROUTE_RECORDS) },
             )
+        }
+
+        // ---------------- 训练记录（纪录榜 / 时长排行 / PR 时间线） ----------------
+        composable(route = ROUTE_RECORDS) {
+            RecordsScreen(onNavigateBack = { navController.popBackStack() })
         }
 
         composable(
@@ -377,8 +415,15 @@ fun FitnessProNavHost(
 
         // ---------------- 动作编辑 ----------------
         composable(
-            route = "$ROUTE_EXERCISE_EDIT/{exerciseId}",
-            arguments = listOf(navArgument("exerciseId") { type = NavType.LongType }),
+            route = "$ROUTE_EXERCISE_EDIT/{exerciseId}?forWorkout={forWorkout}",
+            arguments = listOf(
+                navArgument("exerciseId") { type = NavType.LongType },
+                // true = 从训练中的动作选择器进入：保存后把新动作直接加入本次训练
+                navArgument("forWorkout") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
         ) {
             ExerciseEditScreen(
                 onNavigateBack = { navController.popBackStack() },
@@ -415,12 +460,19 @@ fun FitnessProNavHost(
             PrivacyPolicyScreen(onNavigateBack = { navController.popBackStack() })
         }
 
-        // ---------------- 训练日历 ----------------
+        // ---------------- 训练排程（只管未来安排） ----------------
         composable(ROUTE_SCHEDULE) {
             ScheduleScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onWorkoutStarted = { sessionId ->
                     navController.navigate("$ROUTE_WORKOUT_PREFIX/$sessionId")
+                },
+                // 已完成训练不归排程页；直接落到「数据 → 历史」（那里有日历视图与复盘页）
+                onOpenHistory = {
+                    navController.navigate("data?segment=${DataSegment.HISTORY.routeValue}") {
+                        popUpTo(ROUTE_HOME) { saveState = true }
+                        launchSingleTop = true
+                    }
                 },
             )
         }
@@ -481,6 +533,13 @@ fun FitnessProNavHost(
                     // 详见 core:common 的 NavResultBus 注释。
                     navController.popBackStack()
                 },
+                onCreateExercise = {
+                    // 把选择器本身弹出栈：新建保存后直接回到训练页，
+                    // 训练页收到 CREATED_EXERCISE_ID 会把新动作加入本次训练。
+                    navController.navigate("$ROUTE_EXERCISE_EDIT/-1?forWorkout=true") {
+                        popUpTo("$ROUTE_EXERCISE_PICKER/{targetPlanId}") { inclusive = true }
+                    }
+                },
             )
         }
 
@@ -488,7 +547,8 @@ fun FitnessProNavHost(
         composable(
             route = "$ROUTE_WORKOUT_PREFIX/{sessionId}",
             arguments = listOf(navArgument("sessionId") { type = NavType.LongType }),
-        ) {
+        ) { workoutEntry ->
+            val sessionId = workoutEntry.arguments?.getLong("sessionId") ?: 0L
             WorkoutScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onFinished = { sessionId ->
@@ -508,7 +568,28 @@ fun FitnessProNavHost(
                 onPlayMedia = { media ->
                     mediaPlayerRoute(media)?.let { navController.navigate(it) }
                 },
+                // 训练中加有氧：带上当前会话 id，独立采集页结束时把这次有氧
+                // 写成本次训练的一个动作（距离/次数 + 时长），而不是另起一条训练。
+                onOpenCardio = { activityKey ->
+                    navController.navigate("$ROUTE_CARDIO_SESSION/$sessionId?activity=$activityKey") {
+                        launchSingleTop = true
+                    }
+                },
             )
+        }
+
+        // ---------------- 有氧采集（独立全屏页，入口在训练 tab 日历下方） ----------------
+        composable(
+            route = "$ROUTE_CARDIO_SESSION/{sessionId}?activity={activity}",
+            arguments = listOf(
+                navArgument("sessionId") { type = NavType.LongType },
+                navArgument("activity") {
+                    type = NavType.StringType
+                    defaultValue = "OUTDOOR_RUN"
+                },
+            ),
+        ) {
+            CardioSessionScreen(onNavigateBack = { navController.popBackStack() })
         }
 
         // ---------------- 训练总结 ----------------
@@ -684,6 +765,7 @@ private const val ROUTE_PLAN_EDIT_PREFIX = "plan_edit"
 private const val ROUTE_EXERCISE_PICKER = "exercise_picker"
 private const val ROUTE_WORKOUT_PREFIX = "workout"
 private const val ROUTE_WORKOUT_SUMMARY = "workout_summary"
+private const val ROUTE_CARDIO_SESSION = "cardio_session"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_PRIVACY = "privacy"
 private const val ROUTE_SCHEDULE = "schedule"
@@ -692,6 +774,7 @@ private const val ROUTE_EXERCISE_EDIT = "exercise_edit"
 private const val ROUTE_EXERCISE_PICKER_PREFIX = "exercise_picker_new"
 private const val ROUTE_RECYCLE_BIN = "recycle_bin"
 private const val ROUTE_DATA = "data?segment={segment}"
+private const val ROUTE_RECORDS = "records"
 private const val ROUTE_SESSION_DETAIL = "session_detail"
 private const val ROUTE_MEDIA_PLAYER =
     "media_player?fileName={fileName}&url={url}&kind={kind}&title={title}"

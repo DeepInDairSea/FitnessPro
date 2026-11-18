@@ -19,6 +19,7 @@ import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.calculator.AdvancedCalorieEstimator
 import com.fitnesspro.core.domain.calculator.VolumeCalculator
 import com.fitnesspro.core.domain.repository.BodyRepository
+import com.fitnesspro.core.domain.repository.PersonalRecordRepository
 import com.fitnesspro.core.domain.timer.RestTimerGateway
 import com.fitnesspro.core.domain.timer.RestTimerReconciler
 import com.fitnesspro.core.domain.workout.DraftRecoveryPolicy
@@ -26,12 +27,16 @@ import com.fitnesspro.core.domain.workout.WorkoutDraft
 import com.fitnesspro.core.model.ActiveExercise
 import com.fitnesspro.core.model.ActiveSet
 import com.fitnesspro.core.model.ActiveWorkout
+import com.fitnesspro.core.model.CalorieEstimationMode
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.ExerciseSnapshot
 import com.fitnesspro.core.model.ExerciseStatus
+import com.fitnesspro.core.model.ExerciseTrainingPref
 import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.EstimationLevel
 import com.fitnesspro.core.model.IntensityZone
 import com.fitnesspro.core.model.MediaType
+import com.fitnesspro.core.model.MediaRef
 import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.PrHit
 import com.fitnesspro.core.model.PrType
@@ -74,6 +79,19 @@ import javax.inject.Singleton
  * 只会得到错误的填充结果。已删除；将来需要时先实现再提供。
  */
 enum class PrefillMode { LAST_SESSION, PLAN_TARGETS, BLANK }
+
+/**
+ * 「本次休息」在 DB 里的原始持久化值。
+ * 闹钟重排只能读这里的 [endsAtEpochMs]，不得用当前时间加剩余秒数重新推算。
+ */
+data class ActiveRestSnapshot(
+    val sessionId: Long,
+    val endsAtEpochMs: Long?,
+    val plannedSeconds: Int?,
+    val pausedRemainingMs: Long?,
+    val exerciseName: String,
+    val nextSetHint: String,
+)
 
 data class LogSetInput(
     val workoutExerciseId: Long,
@@ -118,6 +136,7 @@ class WorkoutSessionManager @Inject constructor(
     private val settings: SettingsRepository,
     private val bodyRepository: BodyRepository,
     private val prDetector: PersonalRecordDetector,
+    private val personalRecordRepository: PersonalRecordRepository,
     private val restTimerGateway: RestTimerGateway,
     private val time: TimeProvider,
     @Named("workoutWriteMutex") private val writeMutex: Mutex,
@@ -186,12 +205,12 @@ class WorkoutSessionManager @Inject constructor(
             val sets = workoutDao.getSets(entity.id)
             val definitionId = entity.exerciseDefinitionId
 
-            // 只在该动作还没有任何成绩时去查上次成绩：一旦开始了，回显就失去意义，
-            // 也避免每次落库都触发历史查询。
-            val lastSets = if (definitionId == null || sets.any { it.status != SetStatus.PENDING.name }) {
-                emptyList()
-            } else {
-                loadLastSessionRecords(definitionId, type)
+            // 「上次成绩」与「历史最佳」在整个训练过程中都要可读：
+            // 之前只要有一组已记录就把 lastSets 清空，导致"继续训练"后回显与最佳记录消失，
+            // 视觉上就像"跳过了某些组"。
+            val lastSets = definitionId?.let { loadLastSessionRecords(it, type) }.orEmpty()
+            val best = definitionId?.let {
+                runCatching { workoutDao.bestSet(it) }.getOrNull()
             }
 
             ActiveExercise(
@@ -207,13 +226,20 @@ class WorkoutSessionManager @Inject constructor(
                 ),
                 orderIndex = entity.orderIndex,
                 supersetTag = entity.supersetTag,
+                role = entity.roleSnapshot.toEnum(ExerciseRole.MAIN),
                 restSeconds = entity.restSeconds,
+                // null = 跟随全局；只有显式指定过才覆盖（存量训练数据全是 null）
+                weightUnit = entity.weightUnit?.let { WeightUnit.fromKey(it) },
                 notes = entity.notes,
                 status = entity.status.toEnum(ExerciseStatus.PENDING),
                 media = mediaRefOf(entity.mediaType, entity.mediaPath, entity.thumbnailPath),
                 isAdhoc = entity.isAdhoc,
                 sets = sets.map { it.toActiveSet() },
                 lastSessionSets = lastSets,
+                bestWeightKg = best?.weightKg,
+                bestReps = best?.reps,
+                bestDistanceMeters = best?.distanceMeters,
+                bestDurationSeconds = best?.durationSeconds,
             )
         }
 
@@ -459,6 +485,11 @@ class WorkoutSessionManager @Inject constructor(
             }
             val thumbnailPath = pe.thumbnailPath ?: definition?.thumbnailPath
 
+            // 「记住的处方」优先：用户在训练中快速调整过、并勾了"以后也按这个"。
+            // 只影响本次生成的 workout_* 行，plan_exercise / plan_set 一个字都不改 ——
+            // 清掉预设就能回到计划原设定。
+            val pref = pe.exerciseDefinitionId?.let { settings.getExerciseTrainingPref(it) }
+
             val exerciseId = workoutDao.insertExercise(
                 WorkoutExerciseEntity(
                     sessionId = sessionId,
@@ -467,7 +498,10 @@ class WorkoutSessionManager @Inject constructor(
                     typeSnapshot = pe.typeSnapshot,
                     orderIndex = pe.orderIndex,
                     supersetTag = pe.supersetTag,
-                    restSeconds = (pe.restSecondsOverride ?: listRest).coerceIn(0, 900),
+                    // 角色随计划快照进本次训练：训练页据此切"主攻 / 复习 / 顺带"分区
+                    roleSnapshot = pe.role,
+                    restSeconds = (pref?.restSeconds ?: pe.restSecondsOverride ?: listRest)
+                        .coerceIn(0, 900),
                     notes = pe.notes,
                     status = ExerciseStatus.PENDING.name,
                     mediaType = mediaType,
@@ -477,7 +511,22 @@ class WorkoutSessionManager @Inject constructor(
             )
 
             val prescription = planSets[pe.id].orEmpty().sortedBy { it.setIndex }
-            val baseSets = if (prescription.isEmpty()) {
+            val baseSets = if (pref != null) {
+                // 预设的组数/次数直接替代计划处方；逐组处方里能对应上的
+                // 仍保留 planSetId 与目标重量，供"目标 vs 实际"对比
+                (0 until pref.targetSets.coerceIn(1, 30)).map { index ->
+                    val ps = prescription.getOrNull(index)
+                    WorkoutSetEntity(
+                        workoutExerciseId = exerciseId,
+                        setIndex = index,
+                        setType = ps?.setType ?: SetType.NORMAL.name,
+                        status = SetStatus.PENDING.name,
+                        targetReps = pref.targetReps ?: ps?.targetReps ?: pe.targetReps,
+                        targetWeightKg = ps?.targetWeight ?: pe.targetWeight,
+                        planSetId = ps?.id,
+                    )
+                }
+            } else if (prescription.isEmpty()) {
                 (0 until pe.targetSets.coerceIn(0, 30)).map { index ->
                     WorkoutSetEntity(
                         workoutExerciseId = exerciseId,
@@ -513,14 +562,19 @@ class WorkoutSessionManager @Inject constructor(
             }
 
             val finalSets = baseSets.mapIndexed { index, set ->
-                // BLANK：只保留组数骨架，目标重量/次数留空，训练中现填
+                // BLANK：只保留组数骨架，目标重量/次数留空，训练中现填。
+                // 但用户"记住"的次数是明确设定，不能被 BLANK 抹掉
                 if (mode == PrefillMode.BLANK) {
-                    return@mapIndexed set.copy(targetWeightKg = null, targetReps = null)
+                    return@mapIndexed set.copy(
+                        targetWeightKg = null,
+                        targetReps = pref?.targetReps,
+                    )
                 }
                 val source = prefill.getOrNull(index) ?: return@mapIndexed set
                 set.copy(
                     targetWeightKg = source.weightKg ?: set.targetWeightKg,
-                    targetReps = source.reps?.toString() ?: set.targetReps,
+                    // 记住的处方优先于"上次成绩预填"
+                    targetReps = pref?.targetReps ?: source.reps?.toString() ?: set.targetReps,
                 )
             }
             if (finalSets.isNotEmpty()) workoutDao.insertSets(finalSets)
@@ -537,10 +591,14 @@ class WorkoutSessionManager @Inject constructor(
     suspend fun logSet(input: LogSetInput): Outcome<SetLogResult> = runCatchingOutcomeSuspend {
         writeMutex.withLock {
             val now = time.nowEpochMs()
-            val weightKg = input.weightInput?.let { UnitConversion.toKg(it, input.unit) }
             val nowSettings = settings.current()
+            // 以 DB 里这个动作的单位覆盖为准，UI 传来的 input.unit 只是兜底：
+            // 用户刚把动作切到磅、界面还没刷新完就提交，也不会把 110 当成 110kg 存进去。
+            val effectiveUnit = effectiveWeightUnit(input.workoutExerciseId, input.unit)
+            val weightKg = input.weightInput?.let { UnitConversion.toKg(it, effectiveUnit) }
 
             var restSeconds = 0
+            var restEndsAt = 0L
             var exerciseName = ""
             var nextSetHint = ""
             var prHits: List<PrHit> = emptyList()
@@ -579,7 +637,7 @@ class WorkoutSessionManager @Inject constructor(
                     status = SetStatus.COMPLETED.name,
                     weightKg = weightKg,
                     displayWeight = input.weightInput,
-                    displayUnit = input.unit.name,
+                    displayUnit = effectiveUnit.name,
                     reps = input.reps,
                     durationSeconds = input.durationSeconds,
                     distanceMeters = input.distanceMeters,
@@ -588,8 +646,10 @@ class WorkoutSessionManager @Inject constructor(
                     rpe = input.rpe,
                     notes = input.notes,
                     completedAt = now,
-                    isPersonalRecord = hits.isNotEmpty(),
-                    prType = hits.firstOrNull()?.first?.name,
+                    // 只认"要提示"的命中：1RM 首次产生只是写基线，不该给这组打上
+                    // 新纪录标记，否则用户会看到"15kg×12 次也拿了奖杯"
+                    isPersonalRecord = hits.any { it.second.announce },
+                    prType = hits.firstOrNull { it.second.announce }?.first?.name,
                 )
 
                 val rowId = if (existingSet != null) {
@@ -605,6 +665,8 @@ class WorkoutSessionManager @Inject constructor(
 
                 hits.forEach { (prType, hit, previous) ->
                     val definitionId = exercise.exerciseDefinitionId ?: return@forEach
+                    // 即使是"只记录不提示"的项（1RM 基线）也要写库：
+                    // 不写就没有基线，以后超过历史 1RM 也永远不会提示
                     writePersonalRecord(
                         definitionId = definitionId,
                         prType = prType,
@@ -615,6 +677,7 @@ class WorkoutSessionManager @Inject constructor(
                         setId = rowId,
                         now = now,
                     )
+                    if (!hit.announce) return@forEach
                     prHits = prHits + PrHit(
                         exerciseName = exercise.nameSnapshot,
                         prType = prType,
@@ -682,41 +745,62 @@ class WorkoutSessionManager @Inject constructor(
                     currentIndex
                 }
 
-                workoutDao.upsertState(
-                    WorkoutSessionStateEntity(
-                        sessionId = session.id,
-                        currentExerciseIndex = nextExerciseIndex,
-                        // 跨动作推进时光标落到目标动作的第一个未完成组；
-                // 沿用刚记录那组的下标会让新动作高亮错误的一组
-                currentSetIndex = nextPending?.setIndex ?: 0,
-                        updatedAt = now,
-                    )
-                )
-
-                // 热身组减半，但不设置下限：动作本身配置了 0 秒休息时，
-                // 强制 30 秒会覆盖用户的配置，凭空多出一个没人要的倒计时
+                // 热身组减半并向上取整：1 秒配置用整数除法会变成 0，
+                // 于是"有时候完成一组没计时"（热身组恰好命中这个分支）
                 restSeconds = if (input.setType == SetType.WARMUP) {
-                    exercise.restSeconds / 2
+                    if (exercise.restSeconds > 0) (exercise.restSeconds + 1) / 2 else 0
                 } else {
                     exercise.restSeconds
                 }
                 exerciseName = exercise.nameSnapshot
-                nextSetHint = buildSetHint(nextPending, nowSettings.weightUnit)
+                nextSetHint = buildSetHint(nextPending, effectiveUnit)
+
+                val shouldStartRest = restSeconds > 0 && nowSettings.autoStartRestTimer
+                // 结束时刻必须以「真正落库那一刻」的时钟为基准。方法开头的 now 早于
+                // DataStore 读取、PR 判定和多次 DAO 写入，最长可差数百毫秒；用它会让
+                // 通知里的 Chronometer 比实际响铃早到，看起来就是"响得不及时"。
+                // 这个绝对时刻之后会被写进 DB，并成为闹钟重排的唯一时间源。
+                val restBase = time.nowEpochMs()
+                restEndsAt = if (shouldStartRest) restBase + restSeconds * 1000L else 0L
+
+                // 休息状态与"完成一组"写在**同一个事务**里。
+                // 之前是先 upsert 一个全新的 state 行（所有 restTimer* 字段为 null），
+                // 事务提交后再单独写一次 rest 状态：这中间任何一次读、以及并发的
+                // cursor 写入都可能把计时抹掉，表现为"完成一组有时没有倒计时"。
+                // 用 state.copy 保留其它字段，且 rest 字段一次成型，不留空窗。
+                val currentState = workoutDao.getState(session.id)
+                    ?: WorkoutSessionStateEntity(sessionId = session.id, updatedAt = now)
+                workoutDao.upsertState(
+                    currentState.copy(
+                        // 跨动作推进时光标落到目标动作的第一个未完成组；
+                        // 沿用刚记录那组的下标会让新动作高亮错误的一组
+                        currentExerciseIndex = nextExerciseIndex,
+                        currentSetIndex = nextPending?.setIndex ?: 0,
+                        restTimerEndsAtEpochMs = restEndsAt.takeIf { it > 0 },
+                        restTimerPlannedSeconds = restSeconds.takeIf { shouldStartRest },
+                        restTimerPausedRemainingMs = null,
+                        restExerciseName = exerciseName.takeIf { shouldStartRest },
+                        restNextSetHint = nextSetHint.takeIf { shouldStartRest },
+                        updatedAt = now,
+                    )
+                )
                 rowId
             }
 
-            // 事务外启动休息计时：涉及系统通知与闹钟，不应持有数据库事务
-            if (restSeconds > 0 && nowSettings.autoStartRestTimer) {
-                val endsAt = time.nowEpochMs() + restSeconds * 1000L
-                persistRestState(input.workoutExerciseId, endsAt, restSeconds, exerciseName, nextSetHint)
+            // 事务外只做系统副作用（通知/闹钟），不应持有数据库事务
+            if (restEndsAt > 0L) {
                 restTimerGateway.start(
                     RestState.Running(
-                        endsAtEpochMs = endsAt,
+                        endsAtEpochMs = restEndsAt,
                         plannedSeconds = restSeconds,
                         exerciseName = exerciseName,
                         nextSetHint = nextSetHint,
                     )
                 )
+            } else {
+                // 自动计时关闭 / 0 秒休息：显式撤掉上一轮的闹钟与常驻通知，
+                // 否则旧的"组间休息"通知会一直挂在状态栏（甚至走到负数）
+                restTimerGateway.cancel()
             }
 
             SetLogResult(setId = setId, prHits = prHits, restSeconds = restSeconds)
@@ -777,17 +861,16 @@ class WorkoutSessionManager @Inject constructor(
 
     private fun buildSetHint(set: WorkoutSetEntity?, unit: WeightUnit): String {
         if (set == null) return ""
-        val weight = set.targetWeightKg?.let { UnitConversion.fromKg(it, unit) }
+        // 通知文案必须带上单位且换算后保留两位小数：这个动作可能刚被切成磅，
+        // 只写 "110.23 × 8" 用户分不清是 kg 还是 lb。
+        val weight = set.targetWeightKg?.let { UnitConversion.formatWeightFromKg(it, unit) }
         val reps = set.targetReps
         return when {
-            weight != null && reps != null -> "${formatNumber(weight)} × $reps"
+            weight != null && reps != null -> "$weight × $reps"
             reps != null -> reps
             else -> ""
         }
     }
-
-    private fun formatNumber(v: Double): String =
-        if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
 
     // ==================================================================
     // 组 / 动作操作
@@ -853,15 +936,407 @@ class WorkoutSessionManager @Inject constructor(
         }
     }
 
-    /** 只能删除尚未完成的组 —— 已记录的成绩不允许被一键抹掉 */
+    /**
+     * 删除末组。
+     *
+     * 只允许删除**未完成**或**已跳过**的组：已记录的成绩不允许被一键抹掉（要改请去历史记录）。
+     * 删除后立即把 setIndex 重排为连续编号 —— 否则会出现"只有 3 组却显示第 4 组"的空洞，
+     * 也会让后续「加一组」的编号继续往上跳。
+     */
     suspend fun deleteLastPendingSet(workoutExerciseId: Long): Outcome<Unit> =
         runCatchingOutcomeSuspend {
             writeMutex.withLock {
-                val sets = workoutDao.getSets(workoutExerciseId)
-                require(sets.size > 1) { "至少保留一组" }
-                val lastPending = sets.lastOrNull { it.status == SetStatus.PENDING.name }
-                    ?: error("没有可删除的未完成组")
-                workoutDao.deletePendingSet(lastPending.id)
+                database.withTransaction {
+                    val sets = workoutDao.getSets(workoutExerciseId)
+                    require(sets.size > 1) { "至少保留一组" }
+                    val target = sets.lastOrNull {
+                        it.status == SetStatus.PENDING.name || it.status == SetStatus.SKIPPED.name
+                    } ?: error("本动作的组已全部记录完成，无法删除；如记录有误请到历史记录中修改")
+
+                    val affected = if (target.status == SetStatus.PENDING.name) {
+                        workoutDao.deletePendingSet(target.id)
+                    } else {
+                        workoutDao.deleteSet(target.id)
+                        1
+                    }
+                    // 0 行受影响说明该行已被并发删除：不要假装成功，否则 UI 会与库不一致
+                    check(affected > 0) { "该组已不存在，请刷新后重试" }
+                    resequenceSetIndexes(workoutExerciseId)
+                }
+            }
+        }
+
+    /** 把某动作的组序号重排为 0..n-1（只会在删除后调用，目标序号必然空出） */
+    private suspend fun resequenceSetIndexes(workoutExerciseId: Long) {
+        workoutDao.getSets(workoutExerciseId).forEachIndexed { index, set ->
+            if (set.setIndex != index) workoutDao.updateSetIndex(set.id, index)
+        }
+    }
+
+    /**
+     * 撤销本动作最后一组已记录的成绩。
+     *
+     * 用于"按错了/重量填错了一个数量级"——它比删除末组更进一步：删的是已完成组。
+     * 消耗按该组的标准节奏重新估算后从累计值里扣掉（实际计时已不可还原），
+     * 同时把光标退回这一组并重算该动作的 PR。
+     */
+    suspend fun undoLastCompletedSet(workoutExerciseId: Long): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                val now = time.nowEpochMs()
+                val includeWarmup = settings.current().includeWarmupInVolume
+                var definitionId: Long? = null
+                database.withTransaction {
+                    val exercise = workoutDao.getExercise(workoutExerciseId)
+                        ?: error("训练动作不存在")
+                    definitionId = exercise.exerciseDefinitionId
+                    val session = workoutDao.getSession(exercise.sessionId)
+                        ?: error("训练会话不存在")
+                    val sets = workoutDao.getSets(workoutExerciseId)
+                    val settled = sets.filter {
+                        it.status == SetStatus.COMPLETED.name || it.status == SetStatus.FAILED.name
+                    }
+                    val target = settled.maxByOrNull { it.setIndex }
+                        ?: error("这个动作还没有已记录的成绩")
+                    // 只允许撤销最后一组：中间某组被撤销后，后面的组序号与统计都会失真
+                    check(settled.none { it.setIndex > target.setIndex }) {
+                        "只能撤销最后一组已记录的成绩"
+                    }
+
+                    // **只清成绩，不删组**。
+                    //
+                    // 用户点"撤销上一组"的意图是"这组的重量/次数记错了，我要重填"，
+                    // 不是"这一组不存在"。以前直接 deleteSet 会把整行连 setIndex 一起删掉，
+                    // 于是原来 1/2/3 组变成 2/3 组，序号从 2 开始、光标错位、组数也少一组。
+                    // 现在把成绩字段清空并回到 PENDING，组序号 / 组类型 / 计划处方原样保留。
+                    workoutDao.updateSet(
+                        target.copy(
+                            status = SetStatus.PENDING.name,
+                            weightKg = null,
+                            displayWeight = null,
+                            displayUnit = null,
+                            reps = null,
+                            durationSeconds = null,
+                            distanceMeters = null,
+                            leftReps = null,
+                            rightReps = null,
+                            rpe = null,
+                            restTakenSeconds = null,
+                            isPersonalRecord = false,
+                            prType = null,
+                            completedAt = null,
+                            notes = null,
+                        )
+                    )
+
+                    val definition = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) }
+                    val reps = (target.reps ?: 0) + (target.leftReps ?: 0) + (target.rightReps ?: 0)
+                    val removedCalories = buildWorkForSingleSet(
+                        exercise = exercise,
+                        definition = definition,
+                        weightKg = target.weightKg,
+                        reps = reps,
+                    )?.let { work ->
+                        AdvancedCalorieEstimator.estimateSet(
+                            work = work,
+                            profile = buildEstimatorProfile(session),
+                            actualSetDurationSeconds = 0,
+                        ).calories
+                    } ?: 0.0
+
+                    // 汇总按剩余组重算，避免"容量/次数只减了部分"的错位
+                    val allSets = workoutDao.allSets(session.id)
+                    val typeByExercise = workoutDao.getExercises(session.id)
+                        .associate { it.id to it.typeSnapshot.toEnum(ExerciseType.WEIGHT_REPS) }
+                    val volume = VolumeCalculator.totalVolume(
+                        sets = allSets.map { it.toRecord(typeByExercise[it.workoutExerciseId] ?: ExerciseType.WEIGHT_REPS) },
+                        bodyWeightKg = session.bodyWeightKgSnapshot,
+                        includeWarmup = includeWarmup,
+                    )
+                    workoutDao.updateSession(
+                        session.copy(
+                            totalVolumeKg = volume,
+                            totalSets = allSets.count { it.status == SetStatus.COMPLETED.name },
+                            totalReps = allSets
+                                .filter { it.status == SetStatus.COMPLETED.name }
+                                .sumOf { (it.reps ?: 0) + (it.leftReps ?: 0) + (it.rightReps ?: 0) },
+                            estimatedCalories = ((session.estimatedCalories ?: 0.0) - removedCalories)
+                                .coerceAtLeast(0.0),
+                            updatedAt = now,
+                        )
+                    )
+
+                    val exercises = workoutDao.getExercises(session.id)
+                    val index = exercises.indexOfFirst { it.id == workoutExerciseId }.coerceAtLeast(0)
+                    updateCursor(session.id, index, target.setIndex, now)
+                }
+                restTimerGateway.cancel()
+                definitionId?.let { personalRecordRepository.rebuildForExercise(it) }
+            }
+        }
+
+    /** 调整某动作的组间休息时间并持久化：对后续每一组、以及下次继续训练都生效 */
+    suspend fun setExerciseRest(workoutExerciseId: Long, seconds: Int): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                val exercise = workoutDao.getExercise(workoutExerciseId) ?: error("训练动作不存在")
+                val clamped = seconds.coerceIn(0, 900)
+                workoutDao.updateExerciseRest(workoutExerciseId, clamped)
+                alignRunningRestTimer(exercise, exercise.restSeconds, clamped)
+            }
+        }
+
+    /**
+     * 正在为该动作休息时同步拉伸当前倒计时，避免"改了设置但这次还是按旧的结束"。
+     * [oldRestSeconds] 必须是**写库之前**的旧值，delta 才算得对。
+     */
+    private suspend fun alignRunningRestTimer(
+        exercise: WorkoutExerciseEntity,
+        oldRestSeconds: Int,
+        newRestSeconds: Int,
+    ) {
+        val session = workoutDao.getSession(exercise.sessionId) ?: return
+        val state = workoutDao.getState(session.id) ?: return
+        val endsAt = state.restTimerEndsAtEpochMs ?: return
+        if (state.restTimerPausedRemainingMs != null) return
+        val deltaMs = (newRestSeconds - oldRestSeconds) * 1000L
+        if (deltaMs == 0L) return
+        val newEndsAt = (endsAt + deltaMs).coerceAtLeast(time.nowEpochMs())
+        workoutDao.upsertState(
+            state.copy(
+                restTimerEndsAtEpochMs = newEndsAt,
+                restTimerPlannedSeconds = newRestSeconds.coerceAtLeast(1),
+                updatedAt = time.nowEpochMs(),
+            )
+        )
+        restTimerGateway.update(
+            RestState.Running(
+                endsAtEpochMs = newEndsAt,
+                plannedSeconds = newRestSeconds,
+                exerciseName = exercise.nameSnapshot,
+                nextSetHint = "",
+            )
+        )
+    }
+
+    /**
+     * 训练中「快速调整」某个动作的组数 / 目标次数 / 组间休息。
+     *
+     * [persist] = false（默认）：**只改本次训练** —— 调整 `workout_set` 的待完成组、
+     * 目标次数和 `workout_exercise.restSeconds`，计划表、动作库、历史成绩一概不碰。
+     * 适用于"今天状态好多做两组"这种临时起意。
+     *
+     * [persist] = true：额外写一条[动作级预设][ExerciseTrainingPref]，以后开训练时
+     * 该动作按新处方生成。仍然是**不碰计划表**，清除预设即恢复原设定。
+     *
+     * 已记录的组绝不删除：目标组数会被抬到"至少等于已记录组数"，
+     * 只增删末尾的待完成组，不重排任何已有 setIndex。
+     */
+    suspend fun applyQuickEdit(
+        workoutExerciseId: Long,
+        targetSets: Int,
+        targetReps: String?,
+        restSeconds: Int,
+        persist: Boolean,
+    ): Outcome<Unit> = runCatchingOutcomeSuspend {
+        writeMutex.withLock {
+            val exercise = workoutDao.getExercise(workoutExerciseId) ?: error("训练动作不存在")
+            val oldRest = exercise.restSeconds
+            val desiredSets = targetSets.coerceIn(
+                ExerciseTrainingPref.MIN_SETS,
+                ExerciseTrainingPref.MAX_SETS,
+            )
+            val desiredRest = restSeconds.coerceIn(
+                ExerciseTrainingPref.MIN_REST,
+                ExerciseTrainingPref.MAX_REST,
+            )
+            val desiredReps = targetReps?.trim()?.takeIf { it.isNotEmpty() }
+
+            var effectiveSets = desiredSets
+            database.withTransaction {
+                val sets = workoutDao.getSets(workoutExerciseId).sortedBy { it.setIndex }
+                val loggedCount = sets.count { it.status != SetStatus.PENDING.name }
+                val pending = sets.filter { it.status == SetStatus.PENDING.name }
+                // 已记录的组不能删：目标组数至少是已记录组数
+                effectiveSets = desiredSets.coerceAtLeast(loggedCount)
+                    .coerceAtMost(ExerciseTrainingPref.MAX_SETS)
+                val keepPending = effectiveSets - loggedCount
+
+                if (pending.size > keepPending) {
+                    // 只从末尾删待完成组，序号骨架保持连续
+                    pending.takeLast(pending.size - keepPending).forEach {
+                        workoutDao.deletePendingSet(it.id)
+                    }
+                } else if (pending.size < keepPending) {
+                    val template = pending.lastOrNull() ?: sets.lastOrNull()
+                    var nextIndex = (sets.maxOfOrNull { it.setIndex } ?: -1) + 1
+                    repeat(keepPending - pending.size) {
+                        workoutDao.insertSet(
+                            WorkoutSetEntity(
+                                workoutExerciseId = workoutExerciseId,
+                                setIndex = nextIndex++,
+                                setType = template?.setType ?: SetType.NORMAL.name,
+                                status = SetStatus.PENDING.name,
+                                targetReps = desiredReps ?: template?.targetReps,
+                                targetWeightKg = template?.targetWeightKg,
+                            )
+                        )
+                    }
+                }
+
+                // 统一刷新待完成组的目标次数；留空表示"不改"，保留各自原有处方
+                if (desiredReps != null) {
+                    workoutDao.getSets(workoutExerciseId)
+                        .filter { it.status == SetStatus.PENDING.name }
+                        .forEach { workoutDao.updateSet(it.copy(targetReps = desiredReps)) }
+                }
+
+                workoutDao.updateExerciseRest(workoutExerciseId, desiredRest)
+            }
+
+            if (persist) {
+                exercise.exerciseDefinitionId?.let { definitionId ->
+                    settings.setExerciseTrainingPref(
+                        definitionId,
+                        ExerciseTrainingPref(effectiveSets, desiredReps, desiredRest),
+                    )
+                }
+            }
+            alignRunningRestTimer(exercise, oldRest, desiredRest)
+        }
+    }
+
+    /**
+     * 清除某动作「记住」的处方，下次开训练回到计划 / 动作库的原设定。
+     *
+     * 只删预设，**不改本次训练**（用户可能仍想按今天调整后的方案练完），
+     * 也不会动计划、动作库或任何历史数据。
+     */
+    suspend fun clearQuickEditPref(workoutExerciseId: Long): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            val definitionId = workoutDao.getExercise(workoutExerciseId)?.exerciseDefinitionId
+                ?: error("训练动作不存在")
+            settings.setExerciseTrainingPref(definitionId, null)
+        }
+
+    /** 训练中给这个动作换 / 清演示资源；只写本次训练的动作行，动作库与历史不动 */
+    suspend fun setExerciseMedia(workoutExerciseId: Long, media: MediaRef?): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                val exercise = workoutDao.getExercise(workoutExerciseId)
+                    ?: error("训练动作不存在")
+                workoutDao.updateExercise(
+                    exercise.copy(
+                        mediaType = media?.mediaTypeName() ?: MediaType.NONE.name,
+                        mediaPath = media?.path(),
+                        thumbnailPath = media?.thumbnailName(),
+                    )
+                )
+            }
+        }
+
+    private fun MediaRef.mediaTypeName(): String = when (this) {
+        is MediaRef.Local -> type.name
+        is MediaRef.Remote -> MediaType.VIDEO_LINK.name
+    }
+
+    private fun MediaRef.path(): String = when (this) {
+        is MediaRef.Local -> fileName
+        is MediaRef.Remote -> url
+    }
+
+    private fun MediaRef.thumbnailName(): String? = (this as? MediaRef.Local)?.thumbnailName
+
+    /**
+     * 切换本次训练里某个动作的重量单位。
+     *
+     * 只写一个展示口径的列，**绝不 UPDATE 任何历史成绩**：
+     * `workout_set.weightKg` 永远是 kg 真值，`displayWeight/displayUnit` 是当时输入的快照。
+     * 切换后 UI 用新单位把历史 kg 值换算出来（50kg → 110.23 lb），
+     * 再切回来又是 50，来回切换不会累积误差。
+     *
+     * @param unit null = 回到跟随全局设置
+     */
+    suspend fun setExerciseWeightUnit(workoutExerciseId: Long, unit: WeightUnit?): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                workoutDao.updateExerciseWeightUnit(workoutExerciseId, unit?.name)
+            }
+        }
+
+    /**
+     * 某动作当前生效的重量单位（动作级覆盖 > 全局设置）。
+     * 供落库换算与休息通知文案使用，保证「显示的是磅时，输入的 110 也按磅存」。
+     */
+    suspend fun effectiveWeightUnit(workoutExerciseId: Long, fallback: WeightUnit): WeightUnit =
+        workoutDao.getExercise(workoutExerciseId)?.weightUnit
+            ?.let { WeightUnit.fromKey(it) }
+            ?: fallback
+
+    /**
+     * 训练中删除整个动作（连它的组一起删）。
+     *
+     * 用于"这段记录根本不属于这个动作/动作加错了"的场景。已记录的成绩随动作一起删除，
+     * 因此 UI 必须先确认；删除后重排 orderIndex 与光标，避免出现序号空洞或光标越界。
+     */
+    suspend fun deleteExercise(workoutExerciseId: Long): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                var sessionId = 0L
+                var definitionId: Long? = null
+                database.withTransaction {
+                    val exercise = workoutDao.getExercise(workoutExerciseId) ?: error("训练动作不存在")
+                    sessionId = exercise.sessionId
+                    definitionId = exercise.exerciseDefinitionId
+                    workoutDao.deleteExercise(workoutExerciseId) // workout_set 外键 CASCADE
+                    val remaining = workoutDao.getExercises(sessionId)
+                    // 唯一索引 (sessionId, orderIndex)：两段式重排，先全部挪到负数区间
+                    remaining.forEachIndexed { index, item ->
+                        workoutDao.updateExerciseOrder(item.id, -(index + 1).toDouble())
+                    }
+                    remaining.forEachIndexed { index, item ->
+                        workoutDao.updateExerciseOrder(item.id, index.toDouble())
+                    }
+                    val state = workoutDao.getState(sessionId)
+                    if (state != null) {
+                        workoutDao.upsertState(
+                            state.copy(
+                                currentExerciseIndex = state.currentExerciseIndex
+                                    .coerceIn(0, (remaining.size - 1).coerceAtLeast(0)),
+                                currentSetIndex = 0,
+                                updatedAt = time.nowEpochMs(),
+                            )
+                        )
+                    }
+                }
+                if (sessionId != 0L) clearRestState(sessionId)
+                restTimerGateway.cancel()
+                // 误记的动作整段删除后，它的"纪录"也必须跟着退回真实水平，
+                // 否则侧平举 50kg 这种假纪录会永久留在纪录页
+                definitionId?.let { personalRecordRepository.rebuildForExercise(it) }
+            }
+        }
+
+    /** 训练中上移/下移动作：delta = -1 上移，+1 下移 */
+    suspend fun moveExercise(workoutExerciseId: Long, delta: Int): Outcome<Unit> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                database.withTransaction {
+                    val exercise = workoutDao.getExercise(workoutExerciseId) ?: error("训练动作不存在")
+                    val list = workoutDao.getExercises(exercise.sessionId).toMutableList()
+                    val from = list.indexOfFirst { it.id == workoutExerciseId }
+                    val to = (from + delta).coerceIn(0, list.lastIndex)
+                    if (from < 0 || from == to) return@withTransaction
+                    val moved = list.removeAt(from)
+                    list.add(to, moved)
+                    // 两段式：先写入负数区间，避免与现有 orderIndex 撞唯一索引
+                    list.forEachIndexed { index, item ->
+                        workoutDao.updateExerciseOrder(item.id, -(index + 1).toDouble())
+                    }
+                    list.forEachIndexed { index, item ->
+                        workoutDao.updateExerciseOrder(item.id, index.toDouble())
+                    }
+                }
             }
         }
 
@@ -904,16 +1379,30 @@ class WorkoutSessionManager @Inject constructor(
                     .forEach { workoutDao.deletePendingSet(it.id) }
 
                 // 已完成的组占据 setIndex [0, loggedCount)，未完成的从其后编号，避免唯一索引冲突
-                val plannedSets = target.defaultSets.coerceIn(1, 30)
+                val pref = settings.getExerciseTrainingPref(newDefinitionId)
+                // 替换后的新动作同样带上"上次成绩"，与临时加动作一致
+                val replacePrefill = if (settings.current().autoFillFromLastSession) {
+                    loadLastSessionRecords(
+                        newDefinitionId,
+                        target.type.toEnum(ExerciseType.WEIGHT_REPS),
+                    )
+                } else {
+                    emptyList()
+                }
+                val plannedSets = (pref?.targetSets ?: target.defaultSets).coerceIn(1, 30)
                 val pendingCount = (plannedSets - loggedCount).coerceAtLeast(1)
                 workoutDao.insertSets(
                     (0 until pendingCount).map { offset ->
+                        val source = replacePrefill.getOrNull(offset)
                         WorkoutSetEntity(
                             workoutExerciseId = workoutExerciseId,
                             setIndex = loggedCount + offset,
                             setType = SetType.NORMAL.name,
                             status = SetStatus.PENDING.name,
-                            targetReps = target.defaultReps,
+                            targetReps = pref?.targetReps
+                                ?: source?.reps?.toString()
+                                ?: target.defaultReps,
+                            targetWeightKg = source?.weightKg,
                         )
                     }
                 )
@@ -924,6 +1413,8 @@ class WorkoutSessionManager @Inject constructor(
                         nameSnapshot = target.name,
                         typeSnapshot = target.type,
                         status = ExerciseStatus.REPLACED.name,
+                        restSeconds = (pref?.restSeconds ?: target.defaultRestSeconds)
+                            .coerceIn(0, 900),
                         mediaType = target.mediaType,
                         mediaPath = target.mediaPath,
                         thumbnailPath = target.thumbnailPath,
@@ -938,6 +1429,15 @@ class WorkoutSessionManager @Inject constructor(
         runCatchingOutcomeSuspend {
             writeMutex.withLock {
                 val definition = exerciseDao.getById(definitionId) ?: error("动作不存在")
+                val pref = settings.getExerciseTrainingPref(definitionId)
+                // 临时加的动作同样要带出"上次做到多少"：用户说得对，
+                // 以前只有按计划开练才预填，训练中临时加的动作只能落到动作库默认值
+                // （比如上次 20 次、这次目标却是默认的 10）。尊重全局"自动带入"开关。
+                val prefill = if (settings.current().autoFillFromLastSession) {
+                    loadLastSessionRecords(definitionId, definition.type.toEnum(ExerciseType.WEIGHT_REPS))
+                } else {
+                    emptyList()
+                }
                 val now = time.nowEpochMs()
                 database.withTransaction {
                     val exerciseId = workoutDao.insertExercise(
@@ -947,7 +1447,8 @@ class WorkoutSessionManager @Inject constructor(
                             nameSnapshot = definition.name,
                             typeSnapshot = definition.type,
                             orderIndex = workoutDao.maxExerciseOrderIndex(sessionId) + 1.0,
-                            restSeconds = definition.defaultRestSeconds.coerceIn(0, 900),
+                            restSeconds = (pref?.restSeconds ?: definition.defaultRestSeconds)
+                                .coerceIn(0, 900),
                             status = ExerciseStatus.PENDING.name,
                             mediaType = definition.mediaType,
                             mediaPath = definition.mediaPath,
@@ -956,21 +1457,102 @@ class WorkoutSessionManager @Inject constructor(
                         )
                     )
                     workoutDao.insertSets(
-                        (0 until definition.defaultSets.coerceIn(1, 30)).map { index ->
-                            WorkoutSetEntity(
-                                workoutExerciseId = exerciseId,
-                                setIndex = index,
-                                setType = SetType.NORMAL.name,
-                                status = SetStatus.PENDING.name,
-                                targetReps = definition.defaultReps,
-                            )
-                        }
+                        (0 until (pref?.targetSets ?: definition.defaultSets).coerceIn(1, 30))
+                            .map { index ->
+                                val source = prefill.getOrNull(index)
+                                WorkoutSetEntity(
+                                    workoutExerciseId = exerciseId,
+                                    setIndex = index,
+                                    setType = SetType.NORMAL.name,
+                                    status = SetStatus.PENDING.name,
+                                    targetReps = pref?.targetReps
+                                        ?: source?.reps?.toString()
+                                        ?: definition.defaultReps,
+                                    targetWeightKg = source?.weightKg,
+                                )
+                            }
                     )
                     exerciseDao.bumpUsage(definitionId, now)
                     exerciseId
                 }
             }
         }
+
+    /**
+     * 训练页「+ 有氧」一键入口。
+     *
+     * 优先按名字复用内置有氧动作定义（这样媒体、MET、别名、最佳纪录都跟着走），
+     * 走的是与「临时加动作」完全相同的 [addAdhocExercise] 路径；
+     * 万一内置定义还没导入 / 被改名，则按 [fallbackType] 落一条无定义的快照动作兜底 ——
+     * 有氧入口不能因为动作库暂时找不到这个名称就整体失效。
+     *
+     * [fallbackType] 必须与该运动的计量维度一致（跳绳 = REPS_TIME），否则兜底
+     * 出来的动作表单又会退化成「距离（米）」。
+     */
+    suspend fun addCardioExercise(
+        sessionId: Long,
+        name: String,
+        fallbackType: ExerciseType = ExerciseType.DISTANCE_TIME,
+    ): Outcome<Long> {
+        val definitionId = runCatching { exerciseDao.findByName(name)?.id }.getOrNull()
+        if (definitionId != null) return addAdhocExercise(sessionId, definitionId)
+
+        return runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                database.withTransaction {
+                    val exerciseId = workoutDao.insertExercise(
+                        WorkoutExerciseEntity(
+                            sessionId = sessionId,
+                            exerciseDefinitionId = null,
+                            nameSnapshot = name,
+                            typeSnapshot = fallbackType.name,
+                            orderIndex = workoutDao.maxExerciseOrderIndex(sessionId) + 1.0,
+                            restSeconds = 0,
+                            isAdhoc = true,
+                        ),
+                    )
+                    workoutDao.insertSets(
+                        listOf(
+                            WorkoutSetEntity(
+                                workoutExerciseId = exerciseId,
+                                setIndex = 0,
+                                setType = SetType.NORMAL.name,
+                                status = SetStatus.PENDING.name,
+                            ),
+                        ),
+                    )
+                    exerciseId
+                }
+            }
+        }
+    }
+
+    /**
+     * 本次训练里是否已经有**同名同类型**的有氧动作，有则返回它的 id。
+     *
+     * 训练中加有氧时，计划里可能已经排了"跑步"。这时再新建一个动作，
+     * 用户会看到并列的两个"跑步"，得自己分辨哪个是刚练的。
+     * 返回已有动作的 id，让上层直接**追加一组**到它上面。
+     */
+    suspend fun findCardioExercise(sessionId: Long, name: String, type: ExerciseType): Long? =
+        workoutDao.getExercises(sessionId)
+            .firstOrNull {
+                it.nameSnapshot == name &&
+                    it.typeSnapshot == type.name &&
+                    it.status != ExerciseStatus.REPLACED.name
+            }
+            ?.id
+
+    /**
+     * 追加一组时该用的组序号（组从 0 开始）。
+     *
+     * 必须取"下一个"而不是写死 0：写 0 会命中 logSet 里的 existingSet 而**覆盖**
+     * 已经填好的那一组，用户之前的成绩就没了。
+     */
+    suspend fun nextSetIndex(workoutExerciseId: Long): Int =
+        workoutDao.getSets(workoutExerciseId)
+            .maxOfOrNull { it.setIndex }
+            ?.plus(1) ?: 0
 
     suspend fun updateExerciseNotes(workoutExerciseId: Long, notes: String?): Outcome<Unit> =
         runCatchingOutcomeSuspend { workoutDao.updateExerciseNotes(workoutExerciseId, notes) }
@@ -999,17 +1581,33 @@ class WorkoutSessionManager @Inject constructor(
 
     private suspend fun advanceCursor(workoutExerciseId: Long, fallbackSetIndex: Int) {
         val exercise = workoutDao.getExercise(workoutExerciseId) ?: return
-        val nextPending = workoutDao.getSets(workoutExerciseId)
-            .firstOrNull { it.status == SetStatus.PENDING.name }
-        val index = workoutDao.getExercises(exercise.sessionId)
-            .indexOfFirst { it.id == workoutExerciseId }
-        workoutDao.upsertState(
-            WorkoutSessionStateEntity(
-                sessionId = exercise.sessionId,
-                currentExerciseIndex = index.coerceAtLeast(0),
-                currentSetIndex = nextPending?.setIndex ?: fallbackSetIndex,
-                updatedAt = time.nowEpochMs(),
-            )
+        val exercises = workoutDao.getExercises(exercise.sessionId)
+        val currentIndex = exercises.indexOfFirst { it.id == workoutExerciseId }.coerceAtLeast(0)
+        val siblingSets = workoutDao.getSets(workoutExerciseId)
+        val nextPending = siblingSets.firstOrNull { it.status == SetStatus.PENDING.name }
+
+        var targetExerciseIndex = currentIndex
+        var targetSetIndex = nextPending?.setIndex ?: fallbackSetIndex
+        if (nextPending == null) {
+            // 跳过的是本动作最后一组：和 logSet 一样跨动作推进，
+            // 否则光标钉在已做完的动作上，UI 只会把下一个动作展开、不会跳转。
+            val nextExercise = exercises.drop(currentIndex + 1)
+                .firstOrNull {
+                    it.status == ExerciseStatus.PENDING.name ||
+                        it.status == ExerciseStatus.IN_PROGRESS.name
+                }
+            if (nextExercise != null) {
+                targetExerciseIndex = exercises.indexOf(nextExercise)
+                targetSetIndex = workoutDao.getSets(nextExercise.id)
+                    .firstOrNull { it.status == SetStatus.PENDING.name }?.setIndex ?: 0
+            }
+        }
+
+        updateCursor(
+            sessionId = exercise.sessionId,
+            exerciseIndex = targetExerciseIndex,
+            setIndex = targetSetIndex,
+            now = time.nowEpochMs(),
         )
     }
 
@@ -1085,7 +1683,7 @@ class WorkoutSessionManager @Inject constructor(
                 restTimerGateway.start(
                     RestState.Running(
                         endsAtEpochMs = newEndsAt,
-                        plannedSeconds = ((frozen + 999) / 1000).toInt(),
+                        plannedSeconds = state.restTimerPlannedSeconds ?: secondsCeil(frozen),
                         exerciseName = state.restExerciseName.orEmpty(),
                         nextSetHint = state.restNextSetHint.orEmpty(),
                     )
@@ -1115,11 +1713,21 @@ class WorkoutSessionManager @Inject constructor(
             when {
                 frozen != null -> {
                     val newFrozen = (frozen + deltaSeconds * 1000L).coerceAtLeast(0L)
-                    workoutDao.upsertState(state.copy(restTimerPausedRemainingMs = newFrozen, updatedAt = now))
+                    // +30 秒是"总时长"增加 30 秒，不是把总时长改写成当前剩余时间；
+                    // 否则进度条会在点 +30 的瞬间从 30% 跳回满格
+                    val newTotal = ((state.restTimerPlannedSeconds ?: secondsCeil(frozen)) + deltaSeconds)
+                        .coerceAtLeast(1)
+                    workoutDao.upsertState(
+                        state.copy(
+                            restTimerPausedRemainingMs = newFrozen,
+                            restTimerPlannedSeconds = newTotal,
+                            updatedAt = now,
+                        )
+                    )
                     restTimerGateway.update(
                         RestState.Running(
                             endsAtEpochMs = now + newFrozen,
-                            plannedSeconds = ((newFrozen + 999) / 1000).toInt(),
+                            plannedSeconds = newTotal,
                             pausedRemainingMs = newFrozen,
                             exerciseName = state.restExerciseName.orEmpty(),
                             nextSetHint = state.restNextSetHint.orEmpty(),
@@ -1128,11 +1736,19 @@ class WorkoutSessionManager @Inject constructor(
                 }
                 endsAt != null -> {
                     val newEndsAt = (endsAt + deltaSeconds * 1000L).coerceAtLeast(now)
-                    workoutDao.upsertState(state.copy(restTimerEndsAtEpochMs = newEndsAt, updatedAt = now))
+                    val newTotal = ((state.restTimerPlannedSeconds
+                        ?: secondsCeil(endsAt - now)) + deltaSeconds).coerceAtLeast(1)
+                    workoutDao.upsertState(
+                        state.copy(
+                            restTimerEndsAtEpochMs = newEndsAt,
+                            restTimerPlannedSeconds = newTotal,
+                            updatedAt = now,
+                        )
+                    )
                     restTimerGateway.update(
                         RestState.Running(
                             endsAtEpochMs = newEndsAt,
-                            plannedSeconds = ((newEndsAt - now + 999) / 1000).toInt(),
+                            plannedSeconds = newTotal,
                             exerciseName = state.restExerciseName.orEmpty(),
                             nextSetHint = state.restNextSetHint.orEmpty(),
                         )
@@ -1157,7 +1773,7 @@ class WorkoutSessionManager @Inject constructor(
                 restTimerGateway.start(
                     RestState.Running(
                         endsAtEpochMs = newEndsAt,
-                        plannedSeconds = ((frozen + 999) / 1000).toInt(),
+                        plannedSeconds = state.restTimerPlannedSeconds ?: secondsCeil(frozen),
                         exerciseName = state.restExerciseName.orEmpty(),
                         nextSetHint = state.restNextSetHint.orEmpty(),
                     )
@@ -1180,31 +1796,25 @@ class WorkoutSessionManager @Inject constructor(
         }
     }
 
-    private suspend fun persistRestState(
-        workoutExerciseId: Long,
-        endsAt: Long,
-        plannedSeconds: Int,
-        exerciseName: String,
-        nextSetHint: String,
-    ) {
-        // 从动作行反查会话 id：logSet 的事务外拿不到 session 变量，且多会话下不允许全局猜测
-        val sessionId = workoutDao.getExercise(workoutExerciseId)?.sessionId ?: return
-        val state = workoutDao.getState(sessionId)
-            ?: WorkoutSessionStateEntity(sessionId = sessionId, updatedAt = 0L)
-        workoutDao.upsertState(
-            state.copy(
-                restTimerEndsAtEpochMs = endsAt,
-                restTimerPlannedSeconds = plannedSeconds,
-                restTimerPausedRemainingMs = null,
-                restExerciseName = exerciseName,
-                restNextSetHint = nextSetHint,
-                updatedAt = time.nowEpochMs(),
-            )
-        )
-    }
-
     private suspend fun clearRestState(sessionId: Long) {
         workoutDao.clearRestTimer(sessionId, time.nowEpochMs())
+    }
+
+    /** 毫秒向上取整到秒：老数据没有 restTimerPlannedSeconds 时用它兜底 */
+    private fun secondsCeil(millis: Long): Int =
+        ((millis.coerceAtLeast(0L) + 999L) / 1000L).toInt()
+
+    /** 只改光标、保留 state 里的休息计时字段（新起一行会把正在跑的倒计时抹掉） */
+    private suspend fun updateCursor(sessionId: Long, exerciseIndex: Int, setIndex: Int, now: Long) {
+        val state = workoutDao.getState(sessionId)
+            ?: WorkoutSessionStateEntity(sessionId = sessionId, updatedAt = now)
+        workoutDao.upsertState(
+            state.copy(
+                currentExerciseIndex = exerciseIndex.coerceAtLeast(0),
+                currentSetIndex = setIndex.coerceAtLeast(0),
+                updatedAt = now,
+            )
+        )
     }
 
     /**
@@ -1223,12 +1833,39 @@ class WorkoutSessionManager @Inject constructor(
         return workoutDao.getState(sessionId)?.restTimerEndsAtEpochMs
     }
 
+    /**
+     * 当前活跃休息在 DB 里的**原始快照**。
+     *
+     * 这是重新注册闹钟时的唯一时间源：`endsAtEpochMs` 是「上一组完成时」写入的绝对时刻，
+     * 不是 `now + plannedSeconds` 重算出来的。进程重启、精确闹钟权限变化、设置开关切换、
+     * 厂商 ROM 丢闹钟之后，都必须从这里恢复，否则倒计时走完了闹钟却排在更晚的时间点。
+     */
+    suspend fun activeRestSnapshot(preferEndsAt: Long? = null): ActiveRestSnapshot? {
+        // 到点广播带着当初冻结的 endsAt，用它精确反查会话；查不到（已被延长/覆盖）
+        // 才退回"当前正在休息的会话"，由调用方按 DB 里的新终点决定重排还是响铃。
+        val sessionId = preferEndsAt?.let { workoutDao.getSessionIdWithRestEndsAt(it) }
+            ?: workoutDao.getSessionIdWithActiveRest()
+            ?: return null
+        val state = workoutDao.getState(sessionId) ?: return null
+        return ActiveRestSnapshot(
+            sessionId = sessionId,
+            endsAtEpochMs = state.restTimerEndsAtEpochMs,
+            plannedSeconds = state.restTimerPlannedSeconds,
+            pausedRemainingMs = state.restTimerPausedRemainingMs,
+            exerciseName = state.restExerciseName.orEmpty(),
+            nextSetHint = state.restNextSetHint.orEmpty(),
+        )
+    }
+
     private fun restoreRestState(state: WorkoutSessionStateEntity?): RestState {
         if (state == null) return RestState.Idle
         return RestTimerReconciler.reconcile(
             nowEpochMs = time.nowEpochMs(),
             endsAtEpochMs = state.restTimerEndsAtEpochMs,
             pausedRemainingMs = state.restTimerPausedRemainingMs,
+            // 分母必须是"本次休息的总时长"，不能用当前剩余时间重算：
+            // 否则每秒都变成 remaining/remaining ≈ 1，进度条贴着满格抖动
+            plannedTotalSeconds = state.restTimerPlannedSeconds,
             exerciseName = state.restExerciseName.orEmpty(),
             nextSetHint = state.restNextSetHint.orEmpty(),
         )
@@ -1332,8 +1969,28 @@ class WorkoutSessionManager @Inject constructor(
                     val work = buildCalorieWork(sessionId, allSets)
                     val weight = session.bodyWeightKgSnapshot
                         ?: buildEstimatorProfile(session).weightKg
-                    val calories = (session.estimatedCalories ?: 0.0) +
-                        AdvancedCalorieEstimator.estimateEPOCFor(work, weight ?: 0.0, duration / 60.0)
+                    val accrued = session.estimatedCalories ?: 0.0
+                    val calories = if (nowSettings.calorieEstimationMode == CalorieEstimationMode.SESSION) {
+                        // 整场口径：总时长（含组间休息）× 抗阻 MET。
+                        // 不再追加 EPOC —— 整场 MET 已经包含恢复期，再追加就是重复计入。
+                        // 与实时跳字保持一致的兜底体重：缺身体数据时也按整场口径算，
+                        // 不能悄悄回落到"做功累计"，否则总结页标注的整场口径与实际数字不符
+                        AdvancedCalorieEstimator
+                            .estimateSessionTotal(
+                                work = work,
+                                weightKg = weight ?: AdvancedCalorieEstimator.DEFAULT_WEIGHT_KG,
+                                minutes = duration / 60.0,
+                            )
+                            .takeIf { it > 0.0 } ?: accrued
+                    } else {
+                        // 做功口径：EPOC 以累计消耗为上限基准，长时间训练不再无脑追加到 150 kcal
+                        accrued + AdvancedCalorieEstimator.estimateEPOCFor(
+                            work = work,
+                            weightKg = weight ?: 0.0,
+                            minutes = duration / 60.0,
+                            exerciseCalories = accrued,
+                        )
+                    }
                     val level = session.calorieEstimationLevel
                         ?.let { lvl -> EstimationLevel.entries.firstOrNull { it.name == lvl } }
                         ?: EstimationLevel.L4_WEIGHT_ONLY
@@ -1348,6 +2005,7 @@ class WorkoutSessionManager @Inject constructor(
                         reps = reps,
                         calories = calories,
                         calorieLevel = level.name,
+                        calorieMode = nowSettings.calorieEstimationMode.name,
                         now = now,
                     )
 
@@ -1523,6 +2181,12 @@ class WorkoutSessionManager @Inject constructor(
             totalVolumeKg = session.totalVolumeKg,
             totalSets = session.totalSets,
             totalReps = session.totalReps,
+            // 这两个字段此前漏映射：数据库里 finish() 已写入，但总结页读的是本方法，
+            // 于是训练中显示 387 kcal、总结页却显示 0 kcal。
+            estimatedCalories = session.estimatedCalories,
+            estimationLevel = session.calorieEstimationLevel
+                ?.let { lvl -> EstimationLevel.entries.firstOrNull { it.name == lvl } },
+            calorieMode = CalorieEstimationMode.fromKey(session.calorieMode),
             prs = prHits,
             exercises = summaryExercises,
             startedAt = session.startedAt,

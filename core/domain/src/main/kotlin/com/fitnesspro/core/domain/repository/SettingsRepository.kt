@@ -1,6 +1,7 @@
 package com.fitnesspro.core.domain.repository
 
 import com.fitnesspro.core.model.CustomThemeSlot
+import com.fitnesspro.core.model.ExerciseTrainingPref
 import com.fitnesspro.core.model.OneRmFormula
 import com.fitnesspro.core.model.PlanSortOrder
 import com.fitnesspro.core.model.ThemeMode
@@ -34,14 +35,50 @@ interface SettingsRepository {
     suspend fun setDefaultRestSeconds(seconds: Int)
     suspend fun setAutoStartRestTimer(enabled: Boolean)
     suspend fun setRestSoundEnabled(enabled: Boolean)
+
+    /**
+     * 训练中「快速调整」记住的动作处方；null = 没有自定义，回落到计划 / 动作库默认值。
+     *
+     * 与计划、动作库、历史数据完全隔离，见 [ExerciseTrainingPref]。
+     */
+    suspend fun getExerciseTrainingPref(exerciseDefinitionId: Long): ExerciseTrainingPref?
+
+    /** 传 null = 清除预设，恢复计划原设定 */
+    suspend fun setExerciseTrainingPref(
+        exerciseDefinitionId: Long,
+        pref: ExerciseTrainingPref?,
+    )
+
+    /**
+     * 更换休息结束提示音。[ref] 的格式见 `RestSoundRef`；传 null 恢复系统默认闹铃音。
+     * [displayName] 只用于设置页展示，允许为空。
+     */
+    suspend fun setRestSound(ref: String?, displayName: String?)
+
+    /** 最长响铃秒数；0 = 一直响到用户手动停止 */
+    suspend fun setRestSoundDurationSeconds(seconds: Int)
+
+    /** 是否在时长内循环播放；关闭后铃声播完一遍即停 */
+    suspend fun setRestSoundLoopEnabled(enabled: Boolean)
+
     suspend fun setRestVibrationEnabled(enabled: Boolean)
     suspend fun setRestTtsEnabled(enabled: Boolean)
+
+    // 训练语音教练（总开关 + 分项）
+    suspend fun setVoiceCoachEnabled(enabled: Boolean)
+    suspend fun setVoiceCoachExerciseIntro(enabled: Boolean)
+    suspend fun setVoiceCoachSetIntro(enabled: Boolean)
+    suspend fun setVoiceCoachRestCue(enabled: Boolean)
+    suspend fun setVoiceCoachDuckMusic(enabled: Boolean)
     suspend fun setKeepScreenOn(enabled: Boolean)
     suspend fun setAutoFillFromLastSession(enabled: Boolean)
     suspend fun setWeightStepKg(step: Double)
     suspend fun setShowRpe(enabled: Boolean)
     suspend fun setIncludeWarmupInVolume(enabled: Boolean)
     suspend fun setOneRmFormula(formula: OneRmFormula)
+
+    /** 卡路里估算口径：做功模式 / 整场模式 */
+    suspend fun setCalorieEstimationMode(mode: com.fitnesspro.core.model.CalorieEstimationMode)
 
     // 显示
     suspend fun setThemeMode(mode: ThemeMode)

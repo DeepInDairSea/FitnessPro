@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.activity.compose.BackHandler
@@ -33,23 +35,33 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.fitnesspro.core.designsystem.component.FitnessTopAppBar
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,16 +71,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -88,30 +105,45 @@ import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.component.PrBadge
 import com.fitnesspro.core.designsystem.component.SoftCard
 import com.fitnesspro.core.designsystem.component.SetStatusDot
+import com.fitnesspro.core.designsystem.component.roleAccentColor
 import com.fitnesspro.core.designsystem.formatDuration
 import com.fitnesspro.core.designsystem.formatVolume
 import com.fitnesspro.core.designsystem.formatWeightCompact
+import com.fitnesspro.core.designsystem.formatWeightFromKg
+import com.fitnesspro.core.designsystem.formatWeightNumberFromKg
+import com.fitnesspro.core.designsystem.weightUnitSymbol
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.LocalFitnessAccent
 import com.fitnesspro.core.designsystem.theme.NumericSize
+import com.fitnesspro.feature.workout.timer.RestAlarmRecovery
+import com.fitnesspro.feature.workout.cardio.CardioTrackerState
+import com.fitnesspro.feature.workout.timer.RestAlertController
+import com.fitnesspro.feature.workout.voice.WorkoutVoiceCoach
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.model.ActiveExercise
+import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.Exercise
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.ActiveSet
 import com.fitnesspro.core.model.ActiveWorkout
+import com.fitnesspro.core.model.CalorieEstimationMode
 import com.fitnesspro.core.mediaui.ExerciseDetailSheet
+import com.fitnesspro.core.mediaui.MediaAttachSheet
 import com.fitnesspro.core.mediaui.ExerciseMedia
 import com.fitnesspro.core.mediaui.MEDIA_SIZE_SMALL
 import com.fitnesspro.core.model.MediaRef
 import com.fitnesspro.core.model.PrType
 import com.fitnesspro.core.model.RestState
+import com.fitnesspro.core.model.roleBlocks
 import com.fitnesspro.core.model.SetStatus
 import com.fitnesspro.core.model.SetType
+import com.fitnesspro.core.model.SetRecord
 import com.fitnesspro.core.model.UnitConversion
+import com.fitnesspro.feature.workout.timer.ExactAlarm
 import com.fitnesspro.core.model.UserSettings
 import com.fitnesspro.core.model.WeightUnit
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -121,7 +153,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -143,6 +177,8 @@ data class PrCelebration(
     val value: Double,
     /** 用于让连续两次破纪录都能重新触发动画 */
     val token: Long,
+    /** 破纪录时该动作生效的单位；PR 的 value 是内部 kg 值，展示时要换算 */
+    val unit: WeightUnit = WeightUnit.KG,
 )
 
 data class WorkoutUiState(
@@ -159,6 +195,12 @@ data class WorkoutUiState(
     val errorMessage: String? = null,
     /** 正在结束训练：禁用按钮防连点，避免提交两次 */
     val isFinishing: Boolean = false,
+    /**
+     * 休息结束的闹铃/震动/语音是否正在播放。
+     * 来自 Application 级单例 `RestAlertController`，状态栏按钮、前台服务超时、
+     * 新一轮休息都会把它置回 false；页面重建也能立刻拿到当前值，不会闪一下隐藏。
+     */
+    val isAlerting: Boolean = false,
 )
 
 @HiltViewModel
@@ -168,6 +210,10 @@ class WorkoutViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val exerciseRepository: ExerciseRepository,
     private val navResultBus: NavResultBus,
+    private val alertController: RestAlertController,
+    private val alarmRecovery: RestAlarmRecovery,
+    private val voiceCoach: WorkoutVoiceCoach,
+    private val cardioState: CardioTrackerState,
 ) : ViewModel() {
 
     val sessionId: Long = savedStateHandle.get<Long>("sessionId") ?: 0L
@@ -213,11 +259,49 @@ class WorkoutViewModel @Inject constructor(
     }
 
     init {
+        // 进入训练页、以及在设置里拨动「休息结束提示音 / 自动开始计时」等开关时，
+        // 按 DB 里上一组写下的绝对结束时刻把闹钟重排回来。
+        // 旧版开关只写 DataStore、不重排闹钟，闹钟一旦被系统清掉就得等下一组才有，
+        // 这正是「关掉再打开响铃后虽然会响但不及时」的成因。
+        viewModelScope.launch {
+            settings.settings
+                .map { s ->
+                    listOf(
+                        s.restSoundEnabled,
+                        s.restVibrationEnabled,
+                        s.restTtsEnabled,
+                        s.autoStartRestTimer,
+                        s.restSoundDurationSeconds,
+                        s.restSoundLoopEnabled,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { alarmRecovery.rescheduleFromDb() }
+        }
+
+        // 语音教练的光标观察器刻意放在下面第二个 init 块里：它要读 uiState，
+        // 而 Kotlin 的属性初始化器与 init 块按源码顺序执行。放在这里时，
+        // `viewModelScope` 用 Dispatchers.Main.immediate，ViewModel 在主线程构造
+        // 会让协程体立刻同步跑到第一个挂起点 —— 那时 uiState 字段还是 null，
+        // 直接 NPE 闪退（进训练页 100% 崩）。详见下方注释。
         // 动作选择器的结果通过 NavResultBus 投递。
         // 不用 SavedStateHandle：实测它与本 ViewModel 拿到的不是同一实例，
         // 会导致"选了动作但这里收不到"且完全静默（见 NavResultBus 注释）。
         viewModelScope.launch {
             navResultBus.observe(NavResults.PICKED_EXERCISE_ID)
+                .filterIsInstance<Long>()
+                .collect { definitionId ->
+                    when (val action = pendingPick) {
+                        is PendingPick.Replace ->
+                            sessionManager.replaceExercise(action.workoutExerciseId, definitionId)
+                        else -> sessionManager.addAdhocExercise(sessionId, definitionId)
+                    }
+                    pendingPick = null
+                }
+        }
+        // 训练中现场新建的动作：编辑页保存后回传 id，直接加进本次训练（或替换目标动作）
+        viewModelScope.launch {
+            navResultBus.observe(NavResults.CREATED_EXERCISE_ID)
                 .filterIsInstance<Long>()
                 .collect { definitionId ->
                     when (val action = pendingPick) {
@@ -236,7 +320,10 @@ class WorkoutViewModel @Inject constructor(
         sessionManager.observeWorkout(sessionId),
         settings.settings,
         transient,
-    ) { active, userSettings, transientState ->
+        // 响铃状态是"事件式"的：StateFlow 会把 true/false 都送到 UI，
+        // 页面被回收后重建也能立刻知道现在是不是还在响，浮层不会漏显示
+        alertController.isAlerting,
+    ) { active, userSettings, transientState, isAlerting ->
         WorkoutUiState(
             isLoading = false,
             workout = active,
@@ -244,9 +331,54 @@ class WorkoutViewModel @Inject constructor(
             celebration = transientState.celebration,
             errorMessage = transientState.errorMessage,
             isFinishing = transientState.isFinishing,
+            isAlerting = isAlerting,
             loadSuggestions = active?.let { suggestLoads(it, userSettings.weightUnit) }.orEmpty(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WorkoutUiState())
+
+    /**
+     * 语音教练由「光标」事件驱动，而不是在每个 Composable 里各播一次。
+     *
+     * 必须放在 [uiState] **之后**：Kotlin 按源码顺序执行属性初始化器与 init 块，
+     * 而 `viewModelScope` 是 `Dispatchers.Main.immediate`，主线程构造 ViewModel 时
+     * launch 的协程体会立刻同步执行到第一个挂起点。若把这段放进上面的 init，
+     * 读到的 `uiState` 还是未初始化的 null → `NullPointerException` → 每次进训练页必闪退。
+     */
+    init {
+        // 进训练页就把 TTS 引擎初始化好：休息通常几十秒后才到点，足够引擎 ready。
+        // 冷启动后第一句提示才创建引擎会晚 1~3 秒，是「响铃/语音有延迟」的来源之一。
+        voiceCoach.warmUp()
+
+        viewModelScope.launch {
+            var lastExerciseIndex = -1
+            var lastSetIndex = -1
+            uiState
+                .map { state ->
+                    val w = state.workout ?: return@map null
+                    // Room Flow 会因为重量/组状态变化反复发射，只把真正的光标变化传下去；
+                    // 剩下的重复由 VoiceCueGate 兜底。
+                    Triple(w.sessionId, w.currentExerciseIndex, w.currentSetIndex)
+                }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .collect { (sid, exerciseIndex, setIndex) ->
+                    val workout = uiState.value.workout ?: return@collect
+                    val exercise = workout.exercises.getOrNull(exerciseIndex) ?: return@collect
+                    when {
+                        exerciseIndex != lastExerciseIndex ->
+                            voiceCoach.onExerciseStarted(sid, exercise, setIndex + 1)
+                        setIndex != lastSetIndex ->
+                            voiceCoach.onSetStarted(sid, exercise, setIndex + 1)
+                        else -> Unit
+                    }
+                    lastExerciseIndex = exerciseIndex
+                    lastSetIndex = setIndex
+                }
+        }
+    }
+
+    /** 训练页「停止响铃 / 震动」按钮：与状态栏按钮走同一个入口，状态立刻回落到 false */
+    fun onStopAlert() = alertController.stop()
 
     /**
      * 双进阶（Double Progression）建议：以计划处方的次数区间为基准，用上次成绩判断
@@ -257,7 +389,7 @@ class WorkoutViewModel @Inject constructor(
      */
     private fun suggestLoads(
         workout: ActiveWorkout,
-        unit: WeightUnit,
+        fallbackUnit: WeightUnit,
     ): Map<Long, TrainingAdvisor.LoadSuggestion> = workout.exercises
         .mapNotNull { exercise ->
             val range = RepsRange.parse(exercise.sets.firstOrNull()?.targetReps)
@@ -272,10 +404,16 @@ class WorkoutViewModel @Inject constructor(
                 lastSessionSets = exercise.lastSessionSets,
                 repRange = range,
                 currentWeightKg = base,
-                weightUnit = unit,
+                // 步进按该动作自己的单位取（kg 2.5 / lb 5），不然磅制器械会建议出 2.5 磅
+                weightUnit = exercise.weightUnit ?: fallbackUnit,
             )
         }
         .toMap()
+
+    /** 切换本次训练里某个动作的重量单位；null = 回到跟随全局设置 */
+    fun onSetExerciseWeightUnit(exerciseId: Long, unit: WeightUnit?) {
+        viewModelScope.launch { sessionManager.setExerciseWeightUnit(exerciseId, unit) }
+    }
 
     /**
      * 完成一组。
@@ -295,9 +433,22 @@ class WorkoutViewModel @Inject constructor(
         rightInput: String,
         rpeInput: String,
     ) {
-        val unit = uiState.value.settings.weightUnit
+        // 输入值的单位必须与卡片上显示的单位一致：动作被临时切成磅时，
+        // 填 110 要按 110 lb 存，而不是 110 kg
+        val unit = exercise.weightUnit ?: uiState.value.settings.weightUnit
         val weight = weightInput.toDoubleOrNull()
         val type = exercise.exercise.type
+
+        // 有氧采集正在进行且就是本动作时，实测值优先于手填：
+        // 用户可能忘了点「结束并填入」，直接按了「完成这组」，不能让这一组记成空。
+        // 快照来自 Application 级单例，服务是否还活着都不影响取到最后的校准值。
+        val liveCardio = cardioState.snapshot.value.takeIf {
+            type.usesDistance && it.isTracking &&
+                it.workoutExerciseId == exercise.id && it.distanceMeters > 0.0
+        }
+        val measuredDistance = liveCardio?.distanceMeters ?: distanceInput.toDoubleOrNull()
+        val measuredDuration = liveCardio?.elapsedMs?.let { (it / 1000L).toInt() }
+            ?: durationInput.toIntOrNull()
 
         viewModelScope.launch {
             when (val outcome = sessionManager.logSet(
@@ -308,14 +459,22 @@ class WorkoutViewModel @Inject constructor(
                     weightInput = weight,
                     unit = unit,
                     reps = repsInput.toIntOrNull(),
-                    durationSeconds = durationInput.toIntOrNull(),
-                    distanceMeters = distanceInput.toDoubleOrNull(),
+                    durationSeconds = measuredDuration,
+                    distanceMeters = measuredDistance,
                     leftReps = leftInput.toIntOrNull(),
                     rightReps = rightInput.toIntOrNull(),
                     rpe = if (uiState.value.settings.showRpe) rpeInput.toDoubleOrNull() else null,
                 )
             )) {
                 is Outcome.Success -> {
+                    // 完成一组后播报「第 n 组完成，休息 x 秒」；restSeconds 是本次
+                    // 实际生效的组间休息（动作级 > 计划级 > 全局），由 logSet 返回。
+                    voiceCoach.onSetCompleted(
+                        sessionId = sessionId,
+                        exercise = exercise,
+                        setNumber = set.setIndex + 1,
+                        restSeconds = outcome.data.restSeconds,
+                    )
                     // 一组里最多命中一个 PR；只庆祝第一个，避免同时弹两条把用户淹没
                     outcome.data.prHits.firstOrNull()?.let { hit ->
                         transient.update {
@@ -325,6 +484,7 @@ class WorkoutViewModel @Inject constructor(
                                     prType = hit.prType,
                                     value = hit.value,
                                     token = System.nanoTime(),
+                                    unit = unit,
                                 ),
                             )
                         }
@@ -338,6 +498,11 @@ class WorkoutViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        voiceCoach.stop()
+        super.onCleared()
     }
 
     fun onConsumeCelebration() {
@@ -390,6 +555,58 @@ class WorkoutViewModel @Inject constructor(
 
     fun onDeleteLastSet(exerciseId: Long) {
         launchLogged { sessionManager.deleteLastPendingSet(exerciseId) }
+    }
+
+    /** 撤销最后一组成绩：填错重量/记错动作时不用整段作废 */
+    fun onUndoLastSet(exerciseId: Long) {
+        launchLogged { sessionManager.undoLastCompletedSet(exerciseId) }
+    }
+
+    /** 调整该动作的组间休息并落库：对后续每组与下次继续训练都生效 */
+    fun onSetExerciseRest(exerciseId: Long, seconds: Int) {
+        launchLogged { sessionManager.setExerciseRest(exerciseId, seconds) }
+    }
+
+    /**
+     * 「快速调整」组数 / 目标次数 / 组间休息。
+     * persist = false 只改本次；true 额外记一条动作级预设，仍不改计划与动作库。
+     */
+    fun onQuickEdit(
+        exerciseId: Long,
+        sets: Int,
+        reps: String?,
+        restSeconds: Int,
+        persist: Boolean,
+    ) {
+        launchLogged {
+            sessionManager.applyQuickEdit(exerciseId, sets, reps, restSeconds, persist)
+        }
+    }
+
+    /** 清掉之前「记住」的处方：下次开训练恢复计划 / 动作库默认，本次不受影响 */
+    fun onClearQuickEditPref(exerciseId: Long) {
+        launchLogged { sessionManager.clearQuickEditPref(exerciseId) }
+    }
+
+    /** 训练中改动作备注：写到本次训练的动作行，动作库与历史不动 */
+    fun onUpdateExerciseNotes(exerciseId: Long, notes: String?) {
+        launchLogged {
+            sessionManager.updateExerciseNotes(exerciseId, notes?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    /** 训练中换 / 清动作演示资源 */
+    fun onSetExerciseMedia(exerciseId: Long, media: MediaRef?) {
+        launchLogged { sessionManager.setExerciseMedia(exerciseId, media) }
+    }
+
+    /** 删除整个动作（含已记录的组）；用于"动作加错了/记录到错误动作上" */
+    fun onDeleteExercise(exerciseId: Long) {
+        launchLogged { sessionManager.deleteExercise(exerciseId) }
+    }
+
+    fun onMoveExercise(exerciseId: Long, delta: Int) {
+        launchLogged { sessionManager.moveExercise(exerciseId, delta) }
     }
 
     /** 设置本次训练使用的体重：自重动作的有效负荷与消耗即时按新体重计算 */
@@ -481,6 +698,13 @@ fun WorkoutScreen(
     onOpenExercisePicker: () -> Unit,
     /** 打开全屏演示播放（组间休息时看动作要领） */
     onPlayMedia: (MediaRef) -> Unit = {},
+    /**
+     * 加入有氧：参数是 CardioActivity 的枚举名。
+     *
+     * 训练中加有氧最顺手的路径是「选一种运动 → 直接开始记录 → 结束写回本次训练」，
+     * 这样距离/配速/时长都是实测的，不用手填。
+     */
+    onOpenCardio: (String) -> Unit = {},
     viewModel: WorkoutViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -488,6 +712,8 @@ fun WorkoutScreen(
     var restRemainingMs by remember { mutableStateOf(0L) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showBodyWeightDialog by remember { mutableStateOf(false) }
+    /** 顶栏「+ 有氧」的下拉菜单是否展开 */
+    var cardioMenuOpen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     // 完成一个动作的祝贺文案（在组合里取好，LaunchedEffect 里不能用 stringResource）
     val completedToast = stringResource(R.string.workout_exercise_done)
@@ -499,18 +725,38 @@ fun WorkoutScreen(
         viewModel.onConsumeError()
     }
 
+    // 精确闹钟权限：Android 13+ 默认不授予，没开时息屏/进程被杀后的兜底闹钟会不准。
+    // 到点提醒的主路径已经是前台服务（进程活着就必响），所以这里只提示一次、
+    // 给一个跳转入口，不阻塞训练。
+    val context = LocalContext.current
+    val exactAlarmHint = stringResource(R.string.workout_exact_alarm_hint)
+    val exactAlarmAction = stringResource(R.string.workout_exact_alarm_action)
+    LaunchedEffect(Unit) {
+        if (!ExactAlarm.canScheduleExact(context)) {
+            val result = snackbarHostState.showSnackbar(
+                message = exactAlarmHint,
+                actionLabel = exactAlarmAction,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                ExactAlarm.request(context)
+            }
+        }
+    }
+
     // 已用时间与倒计时每秒刷新。倒计时的"真理"仍在数据库里，
     // 这里只是它的一个视图 —— 即使本协程被杀，重新进入也立即正确。
     LaunchedEffect(state.workout?.isPaused) {
-        elapsedSeconds = state.workout?.let { it.totalCompletedSets * 0 + estimateElapsed(it) } ?: 0
+        // 先取一次再 delay：原来首帧 restRemainingMs 固定是 0，
+        // 进度条会先闪一下空条再跳到满格，看起来就是"乱跳"
         while (true) {
-            delay(1_000)
-            val workout = state.workout ?: continue
-            elapsedSeconds = estimateElapsed(workout)
-            restRemainingMs = when (val rest = workout.rest) {
+            val workout = state.workout
+            elapsedSeconds = workout?.let { estimateElapsed(it) } ?: 0
+            restRemainingMs = when (val rest = workout?.rest) {
                 is RestState.Running -> rest.remainingMs(System.currentTimeMillis())
                 else -> 0L
             }
+            delay(1_000)
         }
     }
 
@@ -541,6 +787,30 @@ fun WorkoutScreen(
                     }
                 },
                 actions = {
+                    // 「+ 有氧」：选一种运动 → 直接进独立采集页，结束时写回本次训练。
+                    // 放在顶栏而不是列表底部：临时加练时不用翻到列表末尾。
+                    Box {
+                        TextButton(
+                            onClick = { cardioMenuOpen = true },
+                            enabled = !state.isFinishing,
+                        ) {
+                            Text(stringResource(R.string.workout_add_cardio))
+                        }
+                        DropdownMenu(
+                            expanded = cardioMenuOpen,
+                            onDismissRequest = { cardioMenuOpen = false },
+                        ) {
+                            CardioActivity.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(option.labelRes())) },
+                                    onClick = {
+                                        cardioMenuOpen = false
+                                        onOpenCardio(option.name)
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = viewModel::onPauseToggle) {
                         Icon(
                             if (workout?.isPaused == true) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -577,27 +847,52 @@ fun WorkoutScreen(
         // 刻意不把当前动作重排到最前 —— 那会打乱处方顺序、也让动作详情与历史对不上。
         val expandedIds = remember { mutableStateMapOf<Long, Boolean>() }
         val currentExerciseId = workout.exercises.getOrNull(workout.currentExerciseIndex)?.id
-        val rows = sectionedRows(workout.exercises)
+        // 专注模式：只显示当前动作。做完最后一组时光标自动前进到下一个动作，
+        // 列表里"消失一个、出现下一个"，等于自然实现了"完成本动作后进入下一个"。
+        var focusedExerciseId by remember { mutableStateOf<Long?>(null) }
+        // 被删掉/替换掉的动作不能让页面卡在空白专注态，找不到就退回列表
+        val focusedExercise = focusedExerciseId
+            ?.let { id -> workout.exercises.firstOrNull { it.id == id } }
+        val visibleExercises = focusedExercise?.let { listOf(it) } ?: workout.exercises
+        val rows = sectionedRows(visibleExercises)
         val listState = rememberLazyListState()
 
         // 进入训练后自动滚到当前动作：等效于"置顶"，但不改变顺序，滚回去也还在原位。
-        // 当前动作切换 = 上一个动作完成：收起它、祝贺一句，再把下一个滚到眼前。
+        // 当前动作切换 = 上一个动作完成：收起旧卡、祝贺一句，再把下一个弹到眼前。
         var lastCurrentId by remember { mutableStateOf<Long?>(null) }
+        // 单调递增的"跳转令牌"：用 currentExerciseId 当动画 key 会漏掉同动作内的推进，
+        // 撤销后再推进也可能拿到同一个 id。令牌每次都变，滚动与果冻动画不会漏触发。
+        var jumpToken by remember { mutableIntStateOf(0) }
+
         LaunchedEffect(currentExerciseId) {
             val previous = lastCurrentId
+            lastCurrentId = currentExerciseId
             if (previous != null && previous != currentExerciseId) {
                 expandedIds[previous] = false
+                // 用户可能早先手动折叠过新动作，派生的 `?: isCurrent` 会被那条显式
+                // false 永久盖住 —— 表现就是"跳过去了却没展开"。这里显式置 true。
+                currentExerciseId?.let { expandedIds[it] = true }
+                // 专注模式下跟随光标：完成本动作后自动切到下一个动作
+                if (focusedExerciseId != null) focusedExerciseId = currentExerciseId
                 // showSnackbar 会挂起直到提示条自动消失（约 4 秒）——直接 await 会把
-                // 下面的自动滚动一起拖住，用户看到的就是"完成动作后不自动跳到下一个"。
-                // 祝贺提示与滚动必须并行。
+                // 跳转一起拖住，用户看到的就是"完成动作后不自动跳到下一个"。
                 launch { snackbarHostState.showSnackbar(completedToast) }
+                jumpToken++
             }
-            lastCurrentId = currentExerciseId
+        }
 
-            val target = rows.indexOfFirst {
+        // 滚动必须拆成独立 effect：上面那个 effect 里写 focusedExerciseId 之后，
+        // 它闭包捕获的仍是被切换前的 rows（专注模式只有刚完成的旧动作一行），
+        // indexOfFirst 必然返回 -1，于是"完全不滚、只是下一个动作展开了"。
+        // 把 focusedExerciseId / rows.size / jumpToken 都作为 key，就能拿到最新 rows。
+        LaunchedEffect(jumpToken, focusedExerciseId, rows.size) {
+            val index = rows.indexOfFirst {
                 it is WorkoutRow.Exercise && it.exercise.id == currentExerciseId
             }
-            if (target > 0) listState.animateScrollToItem(target)
+            // rows 是 items() 的子列表，前面还有 header / focus-banner 两个固定 item，
+            // 必须换算成 LazyColumn 的全局下标，否则永远滚到前一个 item。
+            val target = workoutScrollTarget(index, focusedExercise != null)
+            if (target >= 0) listState.animateScrollToItem(target)
         }
 
         // 训练页强调色 = 橙（与计划页一致：训练是计划的执行态）
@@ -625,7 +920,28 @@ fun WorkoutScreen(
                         elapsedSeconds = elapsedSeconds,
                         workout = workout,
                         isPaused = workout.isPaused,
+                        calorieMode = state.settings.calorieEstimationMode,
                     )
+                }
+
+                if (focusedExercise != null) {
+                    item(key = "focus-banner") {
+                        SoftCard(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 1f)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.workout_focus_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { focusedExerciseId = null }) {
+                                    Text(stringResource(R.string.workout_focus_exit))
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (workout.exercises.isEmpty()) {
@@ -662,60 +978,109 @@ fun WorkoutScreen(
                 // 按部位分区：一个计划同时练肩+背时，动作列表被分成"肩部 / 背部"两块，
                 // 用户能清楚看到"这部分练完了，接下来换部位"。只有一个部位时不插标题，避免噪音。
                 items(rows, key = { it.key }) { row ->
-                    when (row) {
-                        is WorkoutRow.Section -> MuscleSectionHeader(row.muscle)
-                        is WorkoutRow.Exercise -> {
-                            val exercise = row.exercise
-                            val isCurrent = exercise.id == currentExerciseId
-                            val isExpanded = expandedIds[exercise.id] ?: isCurrent
-                            ExerciseWorkoutCard(
-                                exercise = exercise,
-                                settings = state.settings,
-                                suggestion = state.loadSuggestions[exercise.id],
-                                isCurrent = isCurrent,
-                                expanded = isExpanded,
-                                onToggleExpand = { expandedIds[exercise.id] = !isExpanded },
-                                onPlayMedia = onPlayMedia,
-                                onCompleteSet = { set, w, r, d, dist, l, rr, rpe ->
-                                    viewModel.onCompleteSet(exercise, set, w, r, d, dist, l, rr, rpe)
-                                },
-                                onSkipSet = viewModel::onSkipSet,
-                                onDuplicateSet = { viewModel.onDuplicateSet(it.id) },
-                                onSkipExercise = { viewModel.onSkipExercise(exercise.id) },
-                                onAddSet = { viewModel.onAddSet(exercise.id) },
-                                onDeleteLastSet = { viewModel.onDeleteLastSet(exercise.id) },
-                                onReplaceExercise = {
-                                    viewModel.onBeginReplace(exercise.id)
-                                    onOpenExercisePicker()
-                                },
-                                onOpenDetail = {
-                                    viewModel.openExerciseDetail(exercise.exercise.definitionId)
-                                },
-                                onSetBodyWeight = { showBodyWeightDialog = true },
-                                bodyWeightKg = workout.bodyWeightKg,
+                    val isJumpTarget = row is WorkoutRow.Exercise && row.exercise.id == currentExerciseId
+                    // 果冻弹跳：切到新的当前动作时先缩一下，再由欠阻尼弹簧带回 100%（会过冲回弹）
+                    val jellyScale = remember { Animatable(1f) }
+                    LaunchedEffect(jumpToken) {
+                        if (jumpToken == 0 || !isJumpTarget) return@LaunchedEffect
+                        jellyScale.snapTo(JELLY_START_SCALE)
+                        jellyScale.animateTo(1f, JellyFloatSpec)
+                    }
+                    Box(
+                        modifier = Modifier
+                            // 列表项位移用弹性弹簧：旧卡收起、新卡上移时会"弹"一下而不是硬跳
+                            .animateItem(
+                                fadeInSpec = null,
+                                placementSpec = JellyPlacementSpec,
+                                fadeOutSpec = null,
                             )
+                            .graphicsLayer {
+                                // 在绘制阶段读 value，避免每帧重组整张卡
+                                scaleX = jellyScale.value
+                                scaleY = jellyScale.value
+                            },
+                    ) {
+                        when (row) {
+                            is WorkoutRow.Section -> RoleSectionHeader(
+                                role = row.role,
+                                exerciseCount = row.exerciseCount,
+                                totalSets = row.totalSets,
+                            )
+                            is WorkoutRow.Exercise -> {
+                                val exercise = row.exercise
+                                val isCurrent = exercise.id == currentExerciseId
+                                val isExpanded = expandedIds[exercise.id] ?: isCurrent
+                                ExerciseWorkoutCard(
+                                    exercise = exercise,
+                                    settings = state.settings,
+                                    suggestion = state.loadSuggestions[exercise.id],
+                                    isCurrent = isCurrent,
+                                    expanded = isExpanded,
+                                    onToggleExpand = { expandedIds[exercise.id] = !isExpanded },
+                                    onPlayMedia = onPlayMedia,
+                                    onCompleteSet = { set, w, r, d, dist, l, rr, rpe ->
+                                        viewModel.onCompleteSet(exercise, set, w, r, d, dist, l, rr, rpe)
+                                    },
+                                    onSkipSet = viewModel::onSkipSet,
+                                    onDuplicateSet = { viewModel.onDuplicateSet(it.id) },
+                                    onSkipExercise = { viewModel.onSkipExercise(exercise.id) },
+                                    onAddSet = { viewModel.onAddSet(exercise.id) },
+                                    onDeleteLastSet = { viewModel.onDeleteLastSet(exercise.id) },
+                                    onReplaceExercise = {
+                                        viewModel.onBeginReplace(exercise.id)
+                                        onOpenExercisePicker()
+                                    },
+                                    onOpenDetail = {
+                                        viewModel.openExerciseDetail(exercise.exercise.definitionId)
+                                    },
+                                    onSetBodyWeight = { showBodyWeightDialog = true },
+                                    bodyWeightKg = workout.bodyWeightKg,
+                                    onSetRest = { seconds -> viewModel.onSetExerciseRest(exercise.id, seconds) },
+                                onSetWeightUnit = { unit ->
+                                    viewModel.onSetExerciseWeightUnit(exercise.id, unit)
+                                },
+                                    onDeleteExercise = { viewModel.onDeleteExercise(exercise.id) },
+                                    onMoveUp = { viewModel.onMoveExercise(exercise.id, -1) },
+                                    onMoveDown = { viewModel.onMoveExercise(exercise.id, 1) },
+                                    onUndoLastSet = { viewModel.onUndoLastSet(exercise.id) },
+                                    onFocus = { focusedExerciseId = exercise.id },
+                                    onQuickEdit = { sets, reps, rest, persist ->
+                                        viewModel.onQuickEdit(exercise.id, sets, reps, rest, persist)
+                                    },
+                                    onClearQuickEditPref = {
+                                        viewModel.onClearQuickEditPref(exercise.id)
+                                    },
+                                    onEditNotes = { viewModel.onUpdateExerciseNotes(exercise.id, it) },
+                                    onSetMedia = { viewModel.onSetExerciseMedia(exercise.id, it) },
+                                )
+                            }
                         }
                     }
                 }
 
-                item(key = "addExercise") {
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.onBeginAddAdhoc()
-                            onOpenExercisePicker()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.workout_add_exercise))
+                // 专注模式下不显示"添加动作"：专注的意义就是只处理眼前这一个
+                if (focusedExercise == null) {
+                    item(key = "addExercise") {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.onBeginAddAdhoc()
+                                onOpenExercisePicker()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.workout_add_exercise))
+                        }
                     }
                 }
 
                 item(key = "bottom") { Spacer(Modifier.height(120.dp)) }
             }
 
-            // 休息计时悬浮胶囊：只在计时进行中显示
+            // 休息计时悬浮胶囊：只在计时进行中显示。
+            // 响铃期间让位给「停止响铃」按钮，两个底部浮层不能叠在一起。
             val rest = workout.rest
-            if (rest is RestState.Running) {
+            val isAlerting = state.isAlerting
+            if (rest is RestState.Running && !isAlerting) {
                 RestTimerPill(
                     remainingMs = restRemainingMs,
                     plannedSeconds = rest.plannedSeconds,
@@ -732,7 +1097,7 @@ fun WorkoutScreen(
             // 休息已结束（例如用户息屏后回来）：显式说一次"该下一组了"，
             // 而不是让倒计时胶囊静默消失 —— 静默消失会被理解成"计时器坏了"。
             // 点一下就收起，不做强制弹窗打断用户。
-            if (rest is RestState.Finished) {
+            if (rest is RestState.Finished && !isAlerting) {
                 Surface(
                     onClick = viewModel::onSkipRest,
                     modifier = Modifier
@@ -751,6 +1116,21 @@ fun WorkoutScreen(
                         ),
                     )
                 }
+            }
+
+            // 结束响铃 / 震动的页内入口。
+            // 显示与否完全由 Application 级单例的 isAlerting 决定：
+            // 状态栏按钮、前台服务超时、新一轮休息、页面重建都拿到同一个值；
+            // AnimatedVisibility 负责打断中途的显示/隐藏动画，连点两轮也不会残留浮层。
+            AnimatedVisibility(
+                visible = isAlerting,
+                enter = fadeIn(tween(160)) + scaleIn(JellyFloatSpec, initialScale = 0.86f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = FitnessTheme.spacing.l),
+            ) {
+                StopAlertButton(onClick = viewModel::onStopAlert)
             }
 
             // 破纪录庆祝浮层：顶部浮出，不打断节奏
@@ -848,7 +1228,7 @@ private fun WorkoutBodyWeightDialog(
     onDismiss: () -> Unit,
 ) {
     var text by remember {
-        mutableStateOf(initialKg?.let { formatWeightCompact(UnitConversion.fromKg(it, unit)) } ?: "")
+        mutableStateOf(initialKg?.let { formatWeightNumberFromKg(it, unit) } ?: "")
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -857,7 +1237,9 @@ private fun WorkoutBodyWeightDialog(
             androidx.compose.material3.OutlinedTextField(
                 value = text,
                 onValueChange = { raw -> text = raw.filter { it.isDigit() || it == '.' }.take(6) },
-                label = { Text(stringResource(R.string.workout_set_bodyweight_label)) },
+                label = {
+                    Text(stringResource(R.string.workout_set_bodyweight_label, weightUnitSymbol(unit)))
+                },
                 singleLine = true,
                 textStyle = numericTextStyle(NumericSize.Small),
             )
@@ -941,7 +1323,8 @@ private fun PrCelebrationOverlay(
                             when (hit.prType) {
                                 PrType.MAX_REPS ->
                                     stringResource(R.string.summary_pr_value_reps, hit.value.toInt())
-                                else -> formatWeightCompact(hit.value)
+                                // PR 的 value 是内部 kg；动作被切成磅时要显示 110.23 lb
+                                else -> UnitConversion.formatWeightFromKg(hit.value, hit.unit)
                             },
                         ),
                         style = MaterialTheme.typography.bodyMedium,
@@ -955,6 +1338,39 @@ private fun PrCelebrationOverlay(
 
 private const val PR_CELEBRATION_MS = 2_600L
 
+// ---------------------------------------------------------------------------
+// 切换动作时的"果冻"跳转
+// ---------------------------------------------------------------------------
+
+/** 欠阻尼弹簧：缩放 / 位移 / 高度变化都会过冲再回弹，就是用户说的果冻手感 */
+private val JellyFloatSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+private val JellyPlacementSpec = spring<IntOffset>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+private val JellySizeSpec = spring<IntSize>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+
+/** 新动作先缩到 90%，再由弹簧带回 100%（中途过冲） */
+private const val JELLY_START_SCALE = 0.90f
+
+/**
+ * 把 `items(rows)` 的子列表下标换算成 LazyColumn 的全局 item 下标。
+ *
+ * rows 之前还固定插了两个 item：`header`（始终有）与 `focus-banner`（专注模式才有）。
+ * 之前直接把 rows 下标喂给 `animateScrollToItem`，永远少 1~2 个位置，
+ * 滚到的是上一个动作或分区标题 —— 看起来就是"没跳转、只是下一个动作展开了"。
+ *
+ * @return -1 表示当前动作不在列表里（例如专注模式刚切换、旧 rows 还没更新）
+ */
+internal fun workoutScrollTarget(exerciseRowIndex: Int, isFocused: Boolean): Int =
+    if (exerciseRowIndex < 0) -1 else (if (isFocused) 2 else 1) + exerciseRowIndex
+
 private fun estimateElapsed(workout: ActiveWorkout): Int {
     val now = System.currentTimeMillis()
     val base = ((now - workout.startedAt) / 1000).toInt().coerceAtLeast(0)
@@ -967,11 +1383,27 @@ private fun estimateElapsed(workout: ActiveWorkout): Int {
  * 跳字只用 MET × 体重 × 时长，不涉及总容量——当前组的"进行中"时长
  * 不该被整场公式的 TV 项放大（此前 3 组 50×10 显示上千 kcal 就是这个原因）。
  */
-private fun displayCalories(workout: ActiveWorkout, elapsedSeconds: Int): Double {
+private fun displayCalories(
+    workout: ActiveWorkout,
+    elapsedSeconds: Int,
+    mode: CalorieEstimationMode,
+): Double {
+    // 整场口径：数字就是"总时长 × MET"，与结束时的计算结果同口径
+    if (mode == CalorieEstimationMode.SESSION) {
+        return AdvancedCalorieEstimator.estimateSessionTicking(
+            weightKg = workout.bodyWeightKg,
+            elapsedSeconds = elapsedSeconds,
+        )
+    }
     val accrued = workout.estimatedCalories ?: 0.0
-    val tickSeconds = workout.caloriesAccruedAtSeconds
-        ?.let { (elapsedSeconds - it).coerceIn(0, 7200) }
-        ?: 0
+    // 组间休息不跳字：休息时没有做功，跳字只会让数字在休息期间虚涨
+    val tickSeconds = if (workout.rest is RestState.Running) {
+        0
+    } else {
+        workout.caloriesAccruedAtSeconds
+            ?.let { (elapsedSeconds - it).coerceIn(0, 600) }
+            ?: 0
+    }
     return accrued + AdvancedCalorieEstimator.estimateTicking(
         // 训练快照未携带动作 MET 标定，跳字阶段用抗阻默认强度；
         // 该部分每组完成时会被精确的单组消耗覆盖
@@ -982,7 +1414,12 @@ private fun displayCalories(workout: ActiveWorkout, elapsedSeconds: Int): Double
 }
 
 @Composable
-private fun WorkoutHeader(elapsedSeconds: Int, workout: ActiveWorkout, isPaused: Boolean) {
+private fun WorkoutHeader(
+    elapsedSeconds: Int,
+    workout: ActiveWorkout,
+    isPaused: Boolean,
+    calorieMode: CalorieEstimationMode,
+) {
     // 同动作卡：概览区必须不透明，否则半透明底 + 壁纸会让数字对比度崩掉
     SoftCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 1f)) {
         Column {
@@ -1002,7 +1439,7 @@ private fun WorkoutHeader(elapsedSeconds: Int, workout: ActiveWorkout, isPaused:
                     label = stringResource(R.string.workout_calories),
                     value = stringResource(
                         R.string.workout_calories_value,
-                        displayCalories(workout, elapsedSeconds).toInt(),
+                        displayCalories(workout, elapsedSeconds, calorieMode).toInt(),
                     ),
                 )
                 MetricColumn(
@@ -1010,15 +1447,16 @@ private fun WorkoutHeader(elapsedSeconds: Int, workout: ActiveWorkout, isPaused:
                     value = stringResource(
                         R.string.workout_progress,
                         workout.totalCompletedSets,
-                        workout.totalSets,
+                        workout.totalPlannedSets,
                     ),
                 )
             }
             Spacer(Modifier.height(FitnessTheme.spacing.s))
             LinearProgressIndicator(
                 progress = {
-                    if (workout.totalSets == 0) 0f
-                    else workout.totalCompletedSets.toFloat() / workout.totalSets
+                    // 跳过组不计入分母：否则"53 / 55 组"会永远停在 96%
+                    if (workout.totalPlannedSets == 0) 0f
+                    else workout.totalCompletedSets.toFloat() / workout.totalPlannedSets
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1066,10 +1504,33 @@ private fun ExerciseWorkoutCard(
     onPlayMedia: (MediaRef) -> Unit = {},
     onSetBodyWeight: () -> Unit = {},
     bodyWeightKg: Double? = null,
+    onSetRest: (Int) -> Unit = {},
+    /** 切换本次训练里这个动作的重量单位；null = 跟随全局设置 */
+    onSetWeightUnit: (WeightUnit?) -> Unit = {},
+    onDeleteExercise: () -> Unit = {},
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
+    onUndoLastSet: () -> Unit = {},
+    onFocus: () -> Unit = {},
+    /** 快速调整：组数 / 目标次数 / 组间休息 / 是否记住 */
+    onQuickEdit: (Int, String?, Int, Boolean) -> Unit = { _, _, _, _ -> },
+    onClearQuickEditPref: () -> Unit = {},
+    /** 训练中编辑该动作的备注（写到本次训练的动作行） */
+    onEditNotes: (String?) -> Unit = {},
+    /** 训练中换 / 清该动作的演示资源 */
+    onSetMedia: (MediaRef?) -> Unit = {},
 ) {
     var showMoreActions by remember { mutableStateOf(false) }
+    var showRestDialog by remember { mutableStateOf(false) }
+    var showQuickEditDialog by remember { mutableStateOf(false) }
+    var showNotesDialog by remember { mutableStateOf(false) }
+    var showMediaSheet by remember { mutableStateOf(false) }
+    var showDeleteExerciseDialog by remember { mutableStateOf(false) }
     val nextSet = exercise.sets.firstOrNull { it.status == SetStatus.PENDING }
-    val unit = settings.weightUnit
+    // 动作级单位优先，没单独设置才跟随全局。历史成绩（lastSessionSets / bestWeightKg）
+    // 全是内部 kg 真值，改这里只会改变换算口径，绝不会改写历史数据。
+    val unit = exercise.weightUnit ?: settings.weightUnit
+    val unitSymbol = weightUnitSymbol(unit)
     // 最后有成绩的一组："再来一组同样的"从这里取数值，比让用户回忆更可靠。
     // 跳过组不算 —— 它没有数值可复制。
     val lastSettledSet = exercise.sets.lastOrNull {
@@ -1086,19 +1547,19 @@ private fun ExerciseWorkoutCard(
                     TrainingAdvisor.SuggestionReason.DELOAD_HINT -> R.string.workout_suggestion_deload
                     else -> R.string.workout_suggestion_keep
                 },
-                formatWeightCompact(UnitConversion.fromKg(hint.weightKg, unit)),
+                UnitConversion.formatWeightFromKg(hint.weightKg, unit),
             )
         }
 
     // 输入框初始值回退链：本动作上一完成组的**实际成绩**优先（连续做同一动作时，
     // 下一组通常沿用刚才的重量/次数，而不是跳回处方目标）→ 本组目标（计划/上次成绩预填，
     // 仅在该动作还没有任何实际成绩时生效）→ 上次训练该动作的最后一组 → 空
-    var weightInput by remember(nextSet?.id) {
+    var weightInput by remember(nextSet?.id, exercise.weightUnit, settings.weightUnit) {
         mutableStateOf(
-            lastSettledSet?.weightKg?.let { formatWeightCompact(UnitConversion.fromKg(it, unit)) }
-                ?: nextSet?.targetWeightKg?.let { formatWeightCompact(UnitConversion.fromKg(it, unit)) }
+            lastSettledSet?.weightKg?.let { formatWeightNumberFromKg(it, unit) }
+                ?: nextSet?.targetWeightKg?.let { formatWeightNumberFromKg(it, unit) }
                 ?: exercise.lastSessionSets.lastOrNull()?.weightKg
-                    ?.let { formatWeightCompact(UnitConversion.fromKg(it, unit)) }
+                    ?.let { formatWeightNumberFromKg(it, unit) }
                 ?: ""
         )
     }
@@ -1127,11 +1588,33 @@ private fun ExerciseWorkoutCard(
     var rightInput by remember(nextSet?.id) { mutableStateOf("") }
     var rpeInput by remember(nextSet?.id) { mutableStateOf("") }
 
+    // 历史最佳：力量看重量×次数，跑步看距离，计时看时长 —— 不同项目的"最大记录"口径不同
+    val bestWeight = exercise.bestWeightKg
+    val bestDistance = exercise.bestDistanceMeters
+    val bestDuration = exercise.bestDurationSeconds
+    val bestReps = exercise.bestReps
+    val bestText = when {
+        bestWeight != null -> stringResource(
+            R.string.workout_best_weight,
+            UnitConversion.formatWeightFromKg(bestWeight, unit),
+            bestReps ?: 0,
+        )
+        (bestDistance ?: 0.0) > 0.0 -> stringResource(
+            R.string.workout_best_distance,
+            formatWeightCompact(bestDistance ?: 0.0),
+        )
+        (bestDuration ?: 0) > 0 -> stringResource(R.string.workout_best_duration, bestDuration ?: 0)
+        bestReps != null -> stringResource(R.string.workout_best_reps, bestReps)
+        else -> null
+    }
+
     // 底色强制不透明：壁纸玻璃模式下 surfaceVariant 是 80% 半透明的，
     // 训练页内容密、色块多，透出壁纸后整张卡会"暗沉"、边界也糊掉。
     // 训练中读数字优先于氛围，这里与首页白卡保持同一观感。
     SoftCard(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 1f)) {
-        Column {
+        // 展开/收起用欠阻尼弹簧改高度：旧卡收起、新卡展开都会"弹"一下再落定，
+        // 而不是瞬间硬切（硬切会让上面的跳转看起来只是"下一个动作展开了"）。
+        Column(Modifier.animateContentSize(JellySizeSpec)) {
             // 头部整行可点：点一下展开/收起。当前动作默认展开，其余折叠成一行，
             // 一屏就能看清"现在练哪个、后面还有什么"，不用在长列表里翻。
             Row(
@@ -1158,33 +1641,44 @@ private fun ExerciseWorkoutCard(
                     )
                     Spacer(Modifier.height(FitnessTheme.spacing.xs))
                     if (expanded) {
-                        val lastText = if (exercise.lastSessionSets.isEmpty()) {
-                            stringResource(R.string.workout_no_history)
-                        } else {
-                            stringResource(
-                                R.string.workout_last_time,
-                                exercise.lastSessionSets.joinToString(", ") { record ->
-                                    val w = record.weightKg
-                                    val r = record.reps
-                                    when {
-                                        w != null && r != null ->
-                                            "${formatWeightCompact(UnitConversion.fromKg(w, unit))}×$r"
-                                        r != null -> "${r}次"
-                                        else -> "-"
-                                    }
-                                },
+                        // 上次的表现只给**两个可直接对比的指标**，不再罗列上一次的每一组。
+                        // 列全量有两个问题：一是长（4~5 组挤成一行），二是看的人分不清
+                        // "15kg×15, 15kg×12" 是两次都达标还是一次达标一次没达标。
+                        // 成熟做法（各类训练 App 的通行做法）是按口径给关键值：
+                        // 最大重量（能举多重）与最大容量（这一组干掉的总量），
+                        // 有氧类则给最远距离 / 最长时长。
+                        // 用户随手记的要点优先展示：比"上次数据"更可能是现在要看的东西
+                        exercise.notes?.let { note ->
+                            Text(
+                                note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            lastText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        lastHighlightRows(exercise.lastSessionSets, unit).forEach { row ->
+                            Text(
+                                row,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (bestText != null) {
+                            Text(
+                                bestText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FitnessTheme.colors.prHighlight,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     } else {
                         val doneCount = exercise.sets.count { it.status == SetStatus.COMPLETED }
-                        if (exercise.sets.isNotEmpty() && doneCount == exercise.sets.size) {
+                        // 跳过也是"有结论"：之前只数 COMPLETED，跳过一组就会永远停在 5/7
+                        if (exercise.isResolved) {
                             // 全部组数完成：给出明确的"做完了"视觉信号，
                             // 折叠后扫一眼就能认出哪些动作已完成目标
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1207,7 +1701,7 @@ private fun ExerciseWorkoutCard(
                                 stringResource(
                                     R.string.workout_progress,
                                     doneCount,
-                                    exercise.sets.size,
+                                    exercise.plannedSetCount,
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1242,10 +1736,44 @@ private fun ExerciseWorkoutCard(
                 )
             }
 
+            // 每个动作可独立选重量单位：不同健身房的器械可能是 kg 片或 lb 片。
+            // 选「跟随」时回到全局设置；切换只改展示口径，DB 里的 kg 真值一动不动，
+            // 所以之前的 50kg 在磅下会显示成 110.23 lb，切回来又是 50。
+            if (expanded && exercise.exercise.type.usesWeight) {
+                Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.workout_weight_unit),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(FitnessTheme.spacing.s))
+                    FilterChip(
+                        selected = exercise.weightUnit == null,
+                        onClick = { onSetWeightUnit(null) },
+                        label = { Text(stringResource(R.string.workout_weight_unit_follow)) },
+                    )
+                    Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                    FilterChip(
+                        selected = exercise.weightUnit == WeightUnit.KG,
+                        onClick = { onSetWeightUnit(WeightUnit.KG) },
+                        label = { Text(stringResource(DesignSystemR.string.unit_kg)) },
+                    )
+                    Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                    FilterChip(
+                        selected = exercise.weightUnit == WeightUnit.LB,
+                        onClick = { onSetWeightUnit(WeightUnit.LB) },
+                        label = { Text(stringResource(DesignSystemR.string.unit_lb)) },
+                    )
+                }
+            }
+
             // ↓↓↓ 折叠区：set 列表、输入区与操作按钮只在展开时渲染
             if (expanded) {
             Spacer(Modifier.height(FitnessTheme.spacing.s))
 
+            // 有氧采集已独立成页（训练列表底部入口），动作卡里不再内嵌实时 HUD，
+            // 保持力量动作的紧凑布局；有氧动作仍可在这里手填距离/时长。
             exercise.sets.forEach { set ->
                 SetRow(set = set, unit = unit)
             }
@@ -1264,6 +1792,7 @@ private fun ExerciseWorkoutCard(
                             label = stringResource(
                                 if (exercise.exercise.isBodyweight) R.string.workout_weight_added_label
                                 else R.string.workout_weight_label,
+                                unitSymbol,
                             ),
                             modifier = Modifier.weight(1f),
                         )
@@ -1304,10 +1833,10 @@ private fun ExerciseWorkoutCard(
                             (addedKg ?: 0.0)
                         stringResource(
                             R.string.workout_bodyweight_load_hint,
-                            formatWeightCompact(UnitConversion.fromKg(effectiveLoad, unit)),
-                            formatWeightCompact(UnitConversion.fromKg(bodyWeightKg, unit)),
+                            UnitConversion.formatWeightFromKg(effectiveLoad, unit),
+                            UnitConversion.formatWeightFromKg(bodyWeightKg, unit),
                             formatWeightCompact(exercise.exercise.selfWeightCoefficient),
-                            formatWeightCompact(UnitConversion.fromKg(addedKg ?: 0.0, unit)),
+                            UnitConversion.formatWeightFromKg(addedKg ?: 0.0, unit),
                         )
                     } else {
                         stringResource(R.string.workout_bodyweight_need_weight)
@@ -1403,11 +1932,28 @@ private fun ExerciseWorkoutCard(
                             },
                         )
                     }
+                    // 撤销最后一组成绩：删除末组只删未完成的组，这一项才删"已经记上的"
+                    if (lastSettledSet != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.workout_undo_last_set)) },
+                            onClick = {
+                                showMoreActions = false
+                                onUndoLastSet()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.workout_delete_set)) },
                         onClick = {
                             showMoreActions = false
                             onDeleteLastSet()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_focus_mode)) },
+                        onClick = {
+                            showMoreActions = false
+                            onFocus()
                         },
                     )
                     nextSet?.let { set ->
@@ -1433,11 +1979,362 @@ private fun ExerciseWorkoutCard(
                             onSkipExercise()
                         },
                     )
+                    // 一次改完组数 / 次数 / 休息，不用在「加一组」「改休息」之间来回点
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_quick_edit)) },
+                        onClick = {
+                            showMoreActions = false
+                            showQuickEditDialog = true
+                        },
+                    )
+                    // 训练中想起要点（护膝要戴、下次加重到 X）随手记，不用等练完
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_edit_notes)) },
+                        onClick = {
+                            showMoreActions = false
+                            showNotesDialog = true
+                        },
+                    )
+                    // 演示资源跟着动作走：没绑演示的动作当场补一张图/视频
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_edit_media)) },
+                        onClick = {
+                            showMoreActions = false
+                            showMediaSheet = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_edit_rest)) },
+                        onClick = {
+                            showMoreActions = false
+                            showRestDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_move_up)) },
+                        onClick = {
+                            showMoreActions = false
+                            onMoveUp()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_move_down)) },
+                        onClick = {
+                            showMoreActions = false
+                            onMoveDown()
+                        },
+                    )
+                    // 记录到错误动作上时，只能整段撤掉：否则错误成绩会污染该动作的历史纪录
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.workout_delete_exercise),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            showMoreActions = false
+                            showDeleteExerciseDialog = true
+                        },
+                    )
                 }
             }
             }
         }
     }
+
+    if (showRestDialog) {
+        ExerciseRestDialog(
+            currentSeconds = exercise.restSeconds,
+            onConfirm = { seconds ->
+                showRestDialog = false
+                onSetRest(seconds)
+            },
+            onDismiss = { showRestDialog = false },
+        )
+    }
+
+    if (showQuickEditDialog) {
+        QuickEditDialog(
+            currentSets = exercise.sets.size,
+            currentReps = exercise.sets.firstOrNull()?.targetReps,
+            currentRest = exercise.restSeconds,
+            // 没有动作库定义的快照动作（例如有氧兜底）无处可存预设
+            canPersist = exercise.exercise.definitionId != null,
+            onConfirm = { sets, reps, rest, persist ->
+                showQuickEditDialog = false
+                onQuickEdit(sets, reps, rest, persist)
+            },
+            onClearPref = {
+                showQuickEditDialog = false
+                onClearQuickEditPref()
+            },
+            onDismiss = { showQuickEditDialog = false },
+        )
+    }
+
+    if (showNotesDialog) {
+        ExerciseNotesDialog(
+            exerciseName = exercise.exercise.name,
+            currentNotes = exercise.notes,
+            onConfirm = { text ->
+                showNotesDialog = false
+                onEditNotes(text)
+            },
+            onDismiss = { showNotesDialog = false },
+        )
+    }
+
+    if (showMediaSheet) {
+        MediaAttachSheet(
+            title = exercise.exercise.name,
+            current = exercise.media,
+            onAttach = { media ->
+                showMediaSheet = false
+                onSetMedia(media)
+            },
+            onRemove = {
+                showMediaSheet = false
+                onSetMedia(null)
+            },
+            onDismiss = { showMediaSheet = false },
+        )
+    }
+
+    if (showDeleteExerciseDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteExerciseDialog = false },
+            title = { Text(stringResource(R.string.workout_delete_exercise_title)) },
+            text = { Text(stringResource(R.string.workout_delete_exercise_message, exercise.exercise.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteExerciseDialog = false
+                        onDeleteExercise()
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.workout_delete_exercise),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteExerciseDialog = false }) {
+                    Text(stringResource(DesignSystemR.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+/** 组间休息调整：写入 workout_exercise.restSeconds，后续每组与下次继续训练都按新值 */
+@Composable
+private fun ExerciseRestDialog(
+    currentSeconds: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(currentSeconds.toString()) }
+    val presets = listOf(30, 45, 60, 90, 120, 180)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.workout_edit_rest_title)) },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { raw -> text = raw.filter { it.isDigit() }.take(3) },
+                    label = { Text(stringResource(R.string.workout_rest_seconds_label)) },
+                    singleLine = true,
+                    textStyle = numericTextStyle(NumericSize.Small),
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                    presets.take(4).forEach { preset ->
+                        AssistChip(
+                            onClick = { text = preset.toString() },
+                            label = { Text("${preset}s") },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                    presets.drop(4).forEach { preset ->
+                        AssistChip(
+                            onClick = { text = preset.toString() },
+                            label = { Text("${preset}s") },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { text.toIntOrNull()?.let(onConfirm) },
+                enabled = text.toIntOrNull() != null,
+            ) {
+                Text(stringResource(DesignSystemR.string.common_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(DesignSystemR.string.common_cancel))
+            }
+        },
+    )
+}
+
+/**
+ * 训练中一次改完组数 / 目标次数 / 组间休息。
+ *
+ * 「记住」默认关闭是刻意的：多数时候只是今天状态好、想多做两组，
+ * 不该把一次临场决定变成以后每次训练的默认值。
+ * 勾选后也只是写一条动作级预设，计划与动作库都不改。
+ */
+@Composable
+private fun QuickEditDialog(
+    currentSets: Int,
+    currentReps: String?,
+    currentRest: Int,
+    canPersist: Boolean,
+    onConfirm: (Int, String?, Int, Boolean) -> Unit,
+    onClearPref: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var setsText by remember { mutableStateOf(currentSets.coerceAtLeast(1).toString()) }
+    var repsText by remember { mutableStateOf(currentReps.orEmpty()) }
+    var restText by remember { mutableStateOf(currentRest.coerceAtLeast(0).toString()) }
+    var rememberChoice by remember { mutableStateOf(false) }
+
+    val sets = setsText.toIntOrNull()
+    val rest = restText.toIntOrNull()
+    val valid = sets != null && sets in 1..30 && rest != null && rest in 0..900
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.workout_quick_edit_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringResource(R.string.workout_quick_edit_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                androidx.compose.material3.OutlinedTextField(
+                    value = setsText,
+                    onValueChange = { raw -> setsText = raw.filter { it.isDigit() }.take(2) },
+                    label = { Text(stringResource(R.string.workout_quick_edit_sets)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                androidx.compose.material3.OutlinedTextField(
+                    value = repsText,
+                    onValueChange = { raw ->
+                        repsText = raw.filter { it.isDigit() || it == '-' }.take(7)
+                    },
+                    label = { Text(stringResource(R.string.workout_quick_edit_reps)) },
+                    supportingText = { Text(stringResource(R.string.workout_quick_edit_reps_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                androidx.compose.material3.OutlinedTextField(
+                    value = restText,
+                    onValueChange = { raw -> restText = raw.filter { it.isDigit() }.take(3) },
+                    label = { Text(stringResource(R.string.workout_quick_edit_rest)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(
+                        checked = rememberChoice && canPersist,
+                        onCheckedChange = { rememberChoice = it },
+                        enabled = canPersist,
+                    )
+                    Text(
+                        stringResource(R.string.workout_quick_edit_persist),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Text(
+                    stringResource(
+                        if (canPersist) {
+                            R.string.workout_quick_edit_persist_hint
+                        } else {
+                            R.string.workout_quick_edit_no_persist
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // 记住过之后要有退路：清掉预设，下次开训练回到计划原设定。
+                // 不改本次训练 —— 用户可能还想按今天调整后的方案练完。
+                TextButton(onClick = onClearPref, enabled = canPersist) {
+                    Text(stringResource(R.string.workout_quick_edit_clear))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (sets != null && rest != null) {
+                        onConfirm(
+                            sets,
+                            repsText.trim().takeIf { it.isNotEmpty() },
+                            rest,
+                            rememberChoice && canPersist,
+                        )
+                    }
+                },
+                enabled = valid,
+            ) {
+                Text(stringResource(DesignSystemR.string.common_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(DesignSystemR.string.common_cancel))
+            }
+        },
+    )
+}
+
+/** 训练中的动作备注编辑：写到本次训练的动作行，动作库与历史不动 */
+@Composable
+private fun ExerciseNotesDialog(
+    exerciseName: String,
+    currentNotes: String?,
+    onConfirm: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(currentNotes.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.workout_edit_notes_title, exerciseName)) },
+        text = {
+            androidx.compose.material3.OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.take(200) },
+                label = { Text(stringResource(R.string.workout_edit_notes_label)) },
+                minLines = 3,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text.takeIf { it.isNotBlank() }) }) {
+                Text(stringResource(DesignSystemR.string.common_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(DesignSystemR.string.common_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1463,7 +2360,7 @@ private fun SetRow(set: ActiveSet, unit: com.fitnesspro.core.model.WeightUnit) {
         Spacer(Modifier.weight(1f))
         Text(
             buildString {
-                set.weightKg?.let { append(formatWeightCompact(UnitConversion.fromKg(it, unit))) }
+                set.weightKg?.let { append(formatWeightFromKg(it, unit)) }
                 set.reps?.let { append(" × $it") }
                 set.durationSeconds?.let { append(" ${it}s") }
                 if (isEmpty()) append("—")
@@ -1495,6 +2392,51 @@ private fun NumberField(
 }
 
 /**
+ * 「停止响铃 / 震动」悬浮按钮：休息倒计时结束后在训练页内就能收掉提示，
+ * 不必再下拉状态栏找通知上的小按钮。
+ *
+ * 用整块可点的 Surface 而不是小 FAB：训练中手上可能有汗、还在喘，
+ * 大点击区 + 明确文案比一个图标可靠得多。
+ */
+@Composable
+private fun StopAlertButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = FitnessTheme.spacing.l,
+                vertical = FitnessTheme.spacing.m,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.s),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Column {
+                Text(
+                    stringResource(R.string.workout_stop_alert),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    stringResource(R.string.workout_stop_alert_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+/**
  * 休息计时悬浮胶囊。
  *
  * 显示的是由 endsAtEpochMs 推算出来的剩余时间，因此它永远与数据库一致 ——
@@ -1510,8 +2452,15 @@ private fun RestTimerPill(
     onTogglePause: () -> Unit,
     onSkip: () -> Unit,
 ) {
+    // 分母是本次休息的**固定总时长**（由持久化字段恢复），分子每秒线性递减。
+    // 用 LinearEasing 在两次采样之间补间：直接赋值会每秒跳一格，
+    // 而 spring 会过冲/回弹 —— 训练时看着像进度条"乱动"。
     val totalMs = (plannedSeconds.coerceAtLeast(1) * 1000L).toFloat()
-    val progress = (remainingMs.toFloat() / totalMs).coerceIn(0f, 1f)
+    val progress by animateFloatAsState(
+        targetValue = (remainingMs.toFloat() / totalMs).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 1_000, easing = LinearEasing),
+        label = "restCountdownProgress",
+    )
 
     Surface(
         modifier = modifier
@@ -1574,12 +2523,18 @@ internal fun RestState.displayText(): String = when (this) {
 // 按部位分区
 // ---------------------------------------------------------------------------
 
-/** 训练页列表的一行：要么是部位分区标题，要么是一个动作卡 */
+/** 训练页列表的一行：要么是角色分区标题，要么是一个动作卡 */
 private sealed interface WorkoutRow {
     val key: String
 
-    data class Section(val muscle: MuscleGroup?) : WorkoutRow {
-        override val key: String = "section-${muscle?.name ?: "none"}"
+    data class Section(
+        val role: ExerciseRole,
+        val exerciseCount: Int,
+        val totalSets: Int,
+        /** 同一角色可能连续出现多段，key 必须带段号，否则 LazyColumn 会撞 key */
+        val blockIndex: Int,
+    ) : WorkoutRow {
+        override val key: String = "section-${role.name}-$blockIndex"
     }
 
     data class Exercise(val exercise: ActiveExercise) : WorkoutRow {
@@ -1588,25 +2543,32 @@ private sealed interface WorkoutRow {
 }
 
 /**
- * 把动作按主要肌群切成"区块标题 + 动作"的平铺行。
+ * 把动作按角色切成"分区标题 + 动作"的平铺行。
  *
- * 只有一个部位（或都取不到部位）时直接平铺、不插标题 —— 给单部位计划加标题纯属噪音。
- * 一个计划同时练肩+背时，这里就会分出"肩 / 背"两块，训练节奏一目了然。
+ * 规则与计划详情一致：只在角色**变化处**插标题，不重排顺序 —— 训练顺序就是处方顺序。
+ * 整份计划只有一种角色时不插标题：老计划全是主攻，给每个动作加个"主攻"标题纯属噪音。
  */
 private fun sectionedRows(exercises: List<ActiveExercise>): List<WorkoutRow> {
-    val groups = exercises.groupBy { it.exercise.primaryMuscle }
-    if (groups.size <= 1) return exercises.map { WorkoutRow.Exercise(it) }
+    val blocks = exercises.roleBlocks { it.role }
+    if (blocks.size <= 1) return exercises.map { WorkoutRow.Exercise(it) }
     return buildList {
-        groups.forEach { (muscle, list) ->
-            add(WorkoutRow.Section(muscle))
-            list.forEach { add(WorkoutRow.Exercise(it)) }
+        blocks.forEachIndexed { blockIndex, block ->
+            add(
+                WorkoutRow.Section(
+                    role = block.role,
+                    exerciseCount = block.items.size,
+                    totalSets = block.items.sumOf { it.totalSetCount },
+                    blockIndex = blockIndex,
+                ),
+            )
+            block.items.forEach { add(WorkoutRow.Exercise(it)) }
         }
     }
 }
 
-/** 部位分区标题：一道强调色短竖条 + 部位名 */
+/** 角色分区标题：角色短竖条 + 角色名 + 这一块的动作数/组数（一眼看清今天主攻多少量） */
 @Composable
-private fun MuscleSectionHeader(muscle: MuscleGroup?) {
+private fun RoleSectionHeader(role: ExerciseRole, exerciseCount: Int, totalSets: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1617,12 +2579,76 @@ private fun MuscleSectionHeader(muscle: MuscleGroup?) {
             Modifier
                 .width(6.dp)
                 .height(18.dp)
-                .background(FitnessTheme.accent, RoundedCornerShape(3.dp)),
+                .background(roleAccentColor(role), RoundedCornerShape(3.dp)),
         )
         Spacer(Modifier.width(FitnessTheme.spacing.s))
         Text(
-            text = stringResource((muscle ?: MuscleGroup.OTHER).labelRes()),
+            text = stringResource(role.labelRes()),
             style = MaterialTheme.typography.titleSmall,
         )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = stringResource(R.string.workout_role_summary, exerciseCount, totalSets),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
+}
+
+/**
+ * 上次训练的关键指标行。
+ *
+ * 只按**口径**给关键值，不再把上一次的每一组都列出来：
+ *  - 力量：最大重量（能举多重）+ 最大容量（那一组干掉的总量）
+ *  - 有氧：最远距离 / 最长时长
+ *
+ * 为什么不列全量：一是长，二是"15kg×15, 15kg×12" 看的人分不清是两次都达标
+ * 还是一次达标一次没达标 —— 而这正是用户判断"今天要不要加重量"要的信息。
+ */
+@Composable
+private fun lastHighlightRows(sets: List<SetRecord>, unit: WeightUnit): List<String> {
+    if (sets.isEmpty()) return listOf(stringResource(R.string.workout_no_history))
+
+    val rows = mutableListOf<String>()
+
+    // 1) 最大重量
+    val maxWeight = sets.filter { (it.weightKg ?: 0.0) > 0.0 }.maxByOrNull { it.weightKg!! }
+    if (maxWeight != null) {
+        rows += stringResource(
+            R.string.workout_last_max_weight,
+            UnitConversion.formatWeightFromKg(maxWeight.weightKg!!, unit),
+        )
+    }
+
+    // 2) 最大容量（重量 × 次数）；没有重量口径时退回距离 / 时长
+    val maxVolume = sets
+        .filter { it.weightKg != null && (it.reps ?: 0) > 0 }
+        .maxByOrNull { it.weightKg!! * it.reps!! }
+    if (maxVolume != null) {
+        rows += stringResource(
+            R.string.workout_last_max_volume,
+            formatWeightCompact(maxVolume.weightKg!! * maxVolume.reps!!),
+        )
+    } else {
+        val maxDistance = sets
+            .filter { (it.distanceMeters ?: 0.0) > 0.0 }
+            .maxByOrNull { it.distanceMeters!! }
+        if (maxDistance != null) {
+            rows += stringResource(
+                R.string.workout_last_max_distance,
+                formatWeightCompact(maxDistance.distanceMeters!!),
+            )
+        }
+        val maxDuration = sets
+            .filter { (it.durationSeconds ?: 0) > 0 }
+            .maxByOrNull { it.durationSeconds!! }
+        if (maxDuration != null) {
+            rows += stringResource(
+                R.string.workout_last_max_duration,
+                maxDuration.durationSeconds ?: 0,
+            )
+        }
+    }
+
+    return rows
 }

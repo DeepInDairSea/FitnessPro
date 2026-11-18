@@ -13,8 +13,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.model.CalorieEstimationMode
 import com.fitnesspro.core.model.CustomThemeSlot
 import com.fitnesspro.core.model.DistanceUnit
+import com.fitnesspro.core.model.ExerciseTrainingPref
 import com.fitnesspro.core.model.OneRmFormula
 import com.fitnesspro.core.model.PlanSortOrder
 import com.fitnesspro.core.model.ThemeMode
@@ -73,11 +75,87 @@ class SettingsDataStore @Inject constructor(
     override suspend fun setRestSoundEnabled(enabled: Boolean) =
         edit { it[Keys.REST_SOUND] = enabled }
 
+    // ---- 训练中「快速调整」记住的动作处方 --------------------------------
+    // 每个动作三个动态 key，避免为了存一张小表去动 Room schema / migration。
+    // 组数与组间休息是"这个预设是否存在"的判据：两者都在才算一条完整预设。
+
+    override suspend fun getExerciseTrainingPref(
+        exerciseDefinitionId: Long,
+    ): ExerciseTrainingPref? {
+        val prefs = runCatching { store.data.first() }.getOrNull() ?: return null
+        val sets = prefs[Keys.prefSets(exerciseDefinitionId)] ?: return null
+        val rest = prefs[Keys.prefRest(exerciseDefinitionId)] ?: return null
+        return ExerciseTrainingPref(
+            targetSets = sets,
+            targetReps = prefs[Keys.prefReps(exerciseDefinitionId)],
+            restSeconds = rest,
+        ).clamped()
+    }
+
+    override suspend fun setExerciseTrainingPref(
+        exerciseDefinitionId: Long,
+        pref: ExerciseTrainingPref?,
+    ) = edit { prefs ->
+        val setsKey = Keys.prefSets(exerciseDefinitionId)
+        val repsKey = Keys.prefReps(exerciseDefinitionId)
+        val restKey = Keys.prefRest(exerciseDefinitionId)
+        if (pref == null) {
+            prefs.remove(setsKey)
+            prefs.remove(repsKey)
+            prefs.remove(restKey)
+        } else {
+            val value = pref.clamped()
+            val reps = value.targetReps
+            prefs[setsKey] = value.targetSets
+            prefs[restKey] = value.restSeconds
+            // 次数留空 = 不改原处方，把 key 删掉而不是存空串
+            if (reps.isNullOrBlank()) {
+                prefs.remove(repsKey)
+            } else {
+                prefs[repsKey] = reps.trim()
+            }
+        }
+    }
+
+    override suspend fun setRestSound(ref: String?, displayName: String?) = edit { prefs ->
+        // 恢复默认时整个 key 一起删掉，别留下"空字符串"这种既不是 null 也不是 Uri 的中间态
+        if (ref == null) {
+            prefs.remove(Keys.REST_SOUND_URI)
+            prefs.remove(Keys.REST_SOUND_NAME)
+        } else {
+            prefs[Keys.REST_SOUND_URI] = ref
+            prefs[Keys.REST_SOUND_NAME] = displayName.orEmpty()
+        }
+    }
+
+    override suspend fun setRestSoundDurationSeconds(seconds: Int) = edit {
+        // 0 是合法的"一直响到手动停止"，不能 coerceIn(1, 300) 把它吞掉
+        it[Keys.REST_SOUND_DURATION] = seconds.coerceIn(0, 600)
+    }
+
+    override suspend fun setRestSoundLoopEnabled(enabled: Boolean) =
+        edit { it[Keys.REST_SOUND_LOOP] = enabled }
+
     override suspend fun setRestVibrationEnabled(enabled: Boolean) =
         edit { it[Keys.REST_VIBRATION] = enabled }
 
     override suspend fun setRestTtsEnabled(enabled: Boolean) =
         edit { it[Keys.REST_TTS] = enabled }
+
+    override suspend fun setVoiceCoachEnabled(enabled: Boolean) =
+        edit { it[Keys.VOICE_COACH] = enabled }
+
+    override suspend fun setVoiceCoachExerciseIntro(enabled: Boolean) =
+        edit { it[Keys.VOICE_COACH_EXERCISE] = enabled }
+
+    override suspend fun setVoiceCoachSetIntro(enabled: Boolean) =
+        edit { it[Keys.VOICE_COACH_SET] = enabled }
+
+    override suspend fun setVoiceCoachRestCue(enabled: Boolean) =
+        edit { it[Keys.VOICE_COACH_REST] = enabled }
+
+    override suspend fun setVoiceCoachDuckMusic(enabled: Boolean) =
+        edit { it[Keys.VOICE_COACH_DUCK] = enabled }
 
     override suspend fun setKeepScreenOn(enabled: Boolean) =
         edit { it[Keys.KEEP_SCREEN_ON] = enabled }
@@ -95,6 +173,9 @@ class SettingsDataStore @Inject constructor(
 
     override suspend fun setOneRmFormula(formula: OneRmFormula) =
         edit { it[Keys.ONE_RM_FORMULA] = formula.name }
+
+    override suspend fun setCalorieEstimationMode(mode: CalorieEstimationMode) =
+        edit { it[Keys.CALORIE_MODE] = mode.name }
 
     override suspend fun setThemeMode(mode: ThemeMode) = edit { it[Keys.THEME_MODE] = mode.name }
 
@@ -186,8 +267,17 @@ class SettingsDataStore @Inject constructor(
             defaultRestSeconds = this[Keys.DEFAULT_REST_SECONDS] ?: d.defaultRestSeconds,
             autoStartRestTimer = this[Keys.AUTO_START_REST_TIMER] ?: d.autoStartRestTimer,
             restSoundEnabled = this[Keys.REST_SOUND] ?: d.restSoundEnabled,
+            restSoundUri = this[Keys.REST_SOUND_URI]?.takeIf { it.isNotBlank() },
+            restSoundName = this[Keys.REST_SOUND_NAME]?.takeIf { it.isNotBlank() },
+            restSoundDurationSeconds = this[Keys.REST_SOUND_DURATION] ?: d.restSoundDurationSeconds,
+            restSoundLoopEnabled = this[Keys.REST_SOUND_LOOP] ?: d.restSoundLoopEnabled,
             restVibrationEnabled = this[Keys.REST_VIBRATION] ?: d.restVibrationEnabled,
             restTtsEnabled = this[Keys.REST_TTS] ?: d.restTtsEnabled,
+            voiceCoachEnabled = this[Keys.VOICE_COACH] ?: d.voiceCoachEnabled,
+            voiceCoachExerciseIntro = this[Keys.VOICE_COACH_EXERCISE] ?: d.voiceCoachExerciseIntro,
+            voiceCoachSetIntro = this[Keys.VOICE_COACH_SET] ?: d.voiceCoachSetIntro,
+            voiceCoachRestCue = this[Keys.VOICE_COACH_REST] ?: d.voiceCoachRestCue,
+            voiceCoachDuckMusic = this[Keys.VOICE_COACH_DUCK] ?: d.voiceCoachDuckMusic,
             keepScreenOnDuringWorkout = this[Keys.KEEP_SCREEN_ON] ?: d.keepScreenOnDuringWorkout,
             autoFillFromLastSession = this[Keys.AUTO_FILL_LAST] ?: d.autoFillFromLastSession,
             weightStepKg = this[Keys.WEIGHT_STEP_KG] ?: d.weightStepKg,
@@ -196,6 +286,7 @@ class SettingsDataStore @Inject constructor(
             oneRmFormula = this[Keys.ONE_RM_FORMULA]
                 ?.let { key -> OneRmFormula.entries.firstOrNull { it.name == key } }
                 ?: d.oneRmFormula,
+            calorieEstimationMode = CalorieEstimationMode.fromKey(this[Keys.CALORIE_MODE]),
             themeMode = ThemeMode.fromKey(this[Keys.THEME_MODE]),
             themePreset = ThemePreset.fromKey(this[Keys.THEME_PRESET]),
             customAppBarColor = this[Keys.CUSTOM_APP_BAR],
@@ -237,19 +328,34 @@ class SettingsDataStore @Inject constructor(
     }
 
     private object Keys {
+        /** 每个动作一组独立 key：清预设时只删这三个，不碰其它动作 */
+        fun prefSets(definitionId: Long) = intPreferencesKey("train_pref_sets_$definitionId")
+        fun prefReps(definitionId: Long) = stringPreferencesKey("train_pref_reps_$definitionId")
+        fun prefRest(definitionId: Long) = intPreferencesKey("train_pref_rest_$definitionId")
+
         val WEIGHT_UNIT = stringPreferencesKey("weight_unit")
         val DISTANCE_UNIT = stringPreferencesKey("distance_unit")
         val DEFAULT_REST_SECONDS = intPreferencesKey("default_rest_seconds")
         val AUTO_START_REST_TIMER = booleanPreferencesKey("auto_start_rest_timer")
         val REST_SOUND = booleanPreferencesKey("rest_sound")
+        val REST_SOUND_URI = stringPreferencesKey("rest_sound_uri")
+        val REST_SOUND_NAME = stringPreferencesKey("rest_sound_name")
+        val REST_SOUND_DURATION = intPreferencesKey("rest_sound_duration_seconds")
+        val REST_SOUND_LOOP = booleanPreferencesKey("rest_sound_loop")
         val REST_VIBRATION = booleanPreferencesKey("rest_vibration")
         val REST_TTS = booleanPreferencesKey("rest_tts")
+        val VOICE_COACH = booleanPreferencesKey("voice_coach")
+        val VOICE_COACH_EXERCISE = booleanPreferencesKey("voice_coach_exercise")
+        val VOICE_COACH_SET = booleanPreferencesKey("voice_coach_set")
+        val VOICE_COACH_REST = booleanPreferencesKey("voice_coach_rest")
+        val VOICE_COACH_DUCK = booleanPreferencesKey("voice_coach_duck")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val AUTO_FILL_LAST = booleanPreferencesKey("auto_fill_last")
         val WEIGHT_STEP_KG = doublePreferencesKey("weight_step_kg")
         val SHOW_RPE = booleanPreferencesKey("show_rpe")
         val INCLUDE_WARMUP_VOLUME = booleanPreferencesKey("include_warmup_volume")
         val ONE_RM_FORMULA = stringPreferencesKey("one_rm_formula")
+        val CALORIE_MODE = stringPreferencesKey("calorie_estimation_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
         val CUSTOM_APP_BAR = longPreferencesKey("custom_app_bar")

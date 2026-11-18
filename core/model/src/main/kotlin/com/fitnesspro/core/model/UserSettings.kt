@@ -16,14 +16,41 @@ data class UserSettings(
     val defaultRestSeconds: Int = 90,
     val autoStartRestTimer: Boolean = true,
     val restSoundEnabled: Boolean = true,
+    /**
+     * 提示音来源，格式见 [RestSoundRef]；null = 系统默认闹铃音。
+     * 支持手机自带铃声（content://）与本地 mp3/m4a/ogg/wav/flac 等常见音频。
+     */
+    val restSoundUri: String? = null,
+    /** 铃声在设置页显示的名字（系统铃声标题或原文件名），仅用于展示 */
+    val restSoundName: String? = null,
+    /** 最长响铃秒数；0 = 一直响到手动停止。默认 30 秒（原来是硬编码 3 秒） */
+    val restSoundDurationSeconds: Int = 30,
+    /** 循环播放：默认开，短铃声会重复到时长用尽或用户点"停止响铃" */
+    val restSoundLoopEnabled: Boolean = true,
     val restVibrationEnabled: Boolean = true,
+    /** 休息结束的短句播报（老开关，只管"休息结束 / 下一组"这一句） */
     val restTtsEnabled: Boolean = false,
+
+    // ---- 训练语音教练（voice coach）----
+    /** 总开关：默认关，避免用户一进训练页就被突然出声吓到 */
+    val voiceCoachEnabled: Boolean = false,
+    /** 进入一个动作时播报：动作名、共几组、上次成绩 */
+    val voiceCoachExerciseIntro: Boolean = true,
+    /** 每组开始时播报"现在开始第 n 组" */
+    val voiceCoachSetIntro: Boolean = true,
+    /** 完成一组后播报"休息 x 秒" */
+    val voiceCoachRestCue: Boolean = true,
+    /** 播报时请求 AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK，压低背景音乐而不是盖过去 */
+    val voiceCoachDuckMusic: Boolean = true,
+
     val keepScreenOnDuringWorkout: Boolean = true,
     val autoFillFromLastSession: Boolean = true,
     val weightStepKg: Double = 2.5,
     val showRpe: Boolean = false,
     val includeWarmupInVolume: Boolean = false,
     val oneRmFormula: OneRmFormula = OneRmFormula.AUTO,
+    /** 卡路里估算口径：做功模式（默认）/ 整场模式 */
+    val calorieEstimationMode: CalorieEstimationMode = CalorieEstimationMode.WORK,
 
     // 显示
     val themeMode: ThemeMode = ThemeMode.SYSTEM,

@@ -73,7 +73,15 @@ data class ActiveExercise(
     val exercise: ExerciseSnapshot,
     val orderIndex: Double,
     val supersetTag: Int? = null,
+    /** 从计划快照下来的角色（主攻/复习/顺带）；训练中临时加的动作默认主攻 */
+    val role: ExerciseRole = ExerciseRole.MAIN,
     val restSeconds: Int,
+    /**
+     * 本次训练里这个动作单独指定的重量单位。
+     * null = 跟随全局 `UserSettings.weightUnit`；非 null 时该动作的所有历史成绩、
+     * 最佳成绩、输入值都按它换算展示，但 DB 里的 kg 真值不变。
+     */
+    val weightUnit: WeightUnit? = null,
     val notes: String? = null,
     val status: ExerciseStatus = ExerciseStatus.PENDING,
     val media: MediaRef? = null,
@@ -81,9 +89,19 @@ data class ActiveExercise(
     val sets: List<ActiveSet> = emptyList(),
     /** 上次训练该动作的成绩，用于"上次：60kg × 8, 8, 7"回显 */
     val lastSessionSets: List<SetRecord> = emptyList(),
+    /** 历史最佳单组：不同项目类型的"最佳"口径不同（重量 / 距离 / 时长） */
+    val bestWeightKg: Double? = null,
+    val bestReps: Int? = null,
+    val bestDistanceMeters: Double? = null,
+    val bestDurationSeconds: Int? = null,
 ) {
     val completedSetCount: Int get() = sets.count { it.status == SetStatus.COMPLETED }
+    val skippedSetCount: Int get() = sets.count { it.status == SetStatus.SKIPPED }
     val totalSetCount: Int get() = sets.size
+    /** 还需要完成的组数：跳过组不再计入，否则进度条永远到不了 100% */
+    val plannedSetCount: Int get() = (sets.size - skippedSetCount).coerceAtLeast(0)
+    /** 全部组已有结论（完成或跳过）——用于"已完成目标"徽标 */
+    val isResolved: Boolean get() = sets.isNotEmpty() && sets.none { it.status == SetStatus.PENDING }
     val nextPendingSetIndex: Int? get() = sets.firstOrNull { it.status == SetStatus.PENDING }?.setIndex
 }
 
@@ -110,6 +128,8 @@ data class ActiveWorkout(
     val currentExercise: ActiveExercise? get() = exercises.getOrNull(currentExerciseIndex)
     val totalCompletedSets: Int get() = exercises.sumOf { it.completedSetCount }
     val totalSets: Int get() = exercises.sumOf { it.totalSetCount }
+    /** 需要完成的组数（排除已跳过的组），进度条以它为分母 */
+    val totalPlannedSets: Int get() = exercises.sumOf { it.plannedSetCount }
     val totalVolumeKg: Double
         get() = VolumePreview.totalVolume(exercises, bodyWeightKg, includeWarmup = false)
 }
@@ -120,22 +140,19 @@ data class LastPerformance(
 ) {
     val isEmpty: Boolean get() = sets.isEmpty()
 
-    /** 形如 "60kg × 8, 8, 7" */
+    /** 形如 "60 kg × 8, 8, 7"；切到磅时是 "132.28 lb × 8, 8, 7" */
     fun summaryText(weightUnit: WeightUnit): String {
         if (sets.isEmpty()) return ""
         return sets.joinToString(", ") { s ->
-            val w = s.weightKg?.let { UnitConversion.fromKg(it, weightUnit) }
+            val w = s.weightKg?.let { UnitConversion.formatWeightFromKg(it, weightUnit) }
             when {
-                w != null && s.reps != null -> "${formatWeight(w)}×${s.reps}"
+                w != null && s.reps != null -> "$w × ${s.reps}"
                 s.reps != null -> "${s.reps}次"
                 s.durationSeconds != null -> "${s.durationSeconds}s"
                 else -> "-"
             }
         }
     }
-
-    private fun formatWeight(v: Double): String =
-        if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
 }
 
 /** 训练总结 */
@@ -158,6 +175,8 @@ data class WorkoutSummary(
     val estimatedCalories: Double? = null,
     /** 本次估算所用层级（决定精度提示文案）；null 表示旧数据 */
     val estimationLevel: EstimationLevel? = null,
+    /** 本次训练使用的卡路里口径（落库值，不受事后切换设置影响） */
+    val calorieMode: CalorieEstimationMode = CalorieEstimationMode.WORK,
     val prs: List<PrHit> = emptyList(),
     /** 逐动作明细：分享卡片用它列出"练了什么、练了多少" */
     val exercises: List<SummaryExercise> = emptyList(),
@@ -228,7 +247,8 @@ internal object VolumePreview {
                     ExerciseType.REPS_ONLY -> ((bodyWeightKg ?: 0.0) + w) * (s.reps ?: 0)
                     ExerciseType.WEIGHT_TIME -> w * ((s.durationSeconds ?: 0) / 60.0)
                     ExerciseType.WEIGHT_DISTANCE_TIME -> w * (s.distanceMeters ?: 0.0)
-                    ExerciseType.TIME, ExerciseType.DISTANCE_TIME -> 0.0
+                    // 跳绳等「次数 × 时长」没有负重，不计入重量容量
+                    ExerciseType.TIME, ExerciseType.DISTANCE_TIME, ExerciseType.REPS_TIME -> 0.0
                 }
             }
         }

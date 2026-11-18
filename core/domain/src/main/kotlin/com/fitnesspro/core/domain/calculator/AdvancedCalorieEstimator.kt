@@ -139,9 +139,13 @@ object AdvancedCalorieEstimator {
         val effectiveSeconds = if (tempoSeconds <= 0) {
             actualSetDurationSeconds
         } else {
-            // 实际计时上限 = 标准节奏的 3 倍 + 90 秒：允许慢速研磨与喘息，
-            // 但防止把整段组间休息当成做功时间计费
-            val capped = actualSetDurationSeconds.coerceAtMost(tempoSeconds * 3 + 90)
+            // 实际计时只作为 TUT 修正，且上限 = 标准节奏 + 30 秒。
+            //
+            // 原来的上限是「3 倍 + 90 秒」（10 次可达 3 分钟），而这里的"实际时长"
+            // 来自两条数据库写入之间的墙钟间隔 —— 用户组间休息越久，这个值越大。
+            // 结果是 2.5 小时的胸日里每组都被按 3 分钟计费，20 组直接堆到 600 kcal。
+            // 现在最多只承认比标准节奏多 30 秒的慢速/停顿，休息不再被算成做功。
+            val capped = actualSetDurationSeconds.coerceAtMost(tempoSeconds + 30)
             maxOf(tempoSeconds, capped)
         }
 
@@ -160,26 +164,77 @@ object AdvancedCalorieEstimator {
 
     /**
      * 训练结束的 EPOC 追加（运动后过量氧耗）。
-     * 与文档的差异：不设 30 kcal 下限——那是对"完整训练"的假设，
-     * 对短时训练会把估算抬高一个量级；改为按实际训练量线性缩放，上限 150 不变。
+     *
+     * EPOC 在生理上是"运动后恢复的额外消耗"，量级约为运动本身能耗的 5%~10%。
+     * 早期实现按分钟数直接算（上限 150 kcal），2.5 小时的训练能顶到 150，
+     * 相当于凭空多练了半小时 —— 现在改为先算候选值，再用累计消耗的比例封顶。
+     * 同时不设下限：对短时训练加一个固定值会把误差放大一个量级。
      */
-    fun estimateEPOC(totalVolumeKg: Double, zone: IntensityZone, minutes: Double): Double {
-        val baseEpoc = minutes * 1.2
+    fun estimateEPOC(
+        totalVolumeKg: Double,
+        zone: IntensityZone,
+        minutes: Double,
+        exerciseCalories: Double = 0.0,
+    ): Double {
+        if (minutes <= 0.0) return 0.0
         val intensityFactor = when (zone) {
             IntensityZone.STRENGTH, IntensityZone.POWER -> 1.5
             IntensityZone.HYPERTROPHY -> 1.2
             IntensityZone.ENDURANCE -> 1.0
         }
         val volumeFactor = (totalVolumeKg / 5000).coerceIn(0.1, 2.0)
-        return (baseEpoc * intensityFactor * volumeFactor).coerceIn(0.0, 150.0)
+        val candidate = minutes * 0.9 * intensityFactor * volumeFactor
+        val ceiling = if (exerciseCalories > 0.0) {
+            (exerciseCalories * 0.10).coerceAtMost(120.0)
+        } else {
+            120.0
+        }
+        return candidate.coerceIn(0.0, ceiling)
     }
 
     /** 会话级 EPOC：按会话内最强强度区与总训练容量计算 */
-    fun estimateEPOCFor(work: List<ExerciseWork>, weightKg: Double, minutes: Double): Double {
+    fun estimateEPOCFor(
+        work: List<ExerciseWork>,
+        weightKg: Double,
+        minutes: Double,
+        exerciseCalories: Double = 0.0,
+    ): Double {
         if (work.isEmpty() || minutes <= 0.0) return 0.0
         val totalTv = work.sumOf { trainingVolumeOf(it, weightKg) }
         if (totalTv <= 0.0) return 0.0
-        return estimateEPOC(totalTv, strongestZone(work), minutes)
+        return estimateEPOC(totalTv, strongestZone(work), minutes, exerciseCalories)
+    }
+
+    /**
+     * 整场模式：总时长（含组间休息）× 抗阻训练 MET。
+     *
+     * MET 取 Compendium 的"多种抗阻训练"档（3.5），力量/爆发区略高：
+     * 这是手环与主流健身 App 常用的"总消耗"口径，数字会随训练时长线性增长。
+     * 与做功模式互补：一个回答"做了多少功"，一个回答"在健身房待了多久"。
+     */
+    fun estimateSessionTotal(
+        work: List<ExerciseWork>,
+        weightKg: Double,
+        minutes: Double,
+    ): Double {
+        if (minutes <= 0.0 || weightKg <= 0.0) return 0.0
+        val met = sessionMetFor(strongestZone(work))
+        return met * weightKg * 3.5 / 200 * minutes
+    }
+
+    /** 整场模式的实时跳字：从进入训练开始按整场时长累计 */
+    fun estimateSessionTicking(weightKg: Double?, elapsedSeconds: Int): Double {
+        val minutes = elapsedSeconds.coerceIn(0, 86_400) / 60.0
+        if (minutes <= 0.0) return 0.0
+        return sessionMetFor(IntensityZone.HYPERTROPHY) *
+            (weightKg ?: DEFAULT_WEIGHT_KG) * 3.5 / 200 * minutes
+    }
+
+    /** 整场模式的 MET：按会话内最强强度区取档 */
+    fun sessionMetFor(zone: IntensityZone): Double = when (zone) {
+        IntensityZone.STRENGTH, IntensityZone.POWER -> 4.5
+        IntensityZone.HYPERTROPHY -> 3.5
+        IntensityZone.ENDURANCE -> 3.2
     }
 
     /**

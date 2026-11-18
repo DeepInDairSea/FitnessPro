@@ -1,7 +1,9 @@
 package com.fitnesspro.feature.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -49,8 +51,10 @@ import androidx.compose.material3.TextButton
 import com.fitnesspro.core.designsystem.component.FitnessTopAppBar
 import com.fitnesspro.core.designsystem.component.UserAvatar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableFloatStateOf
@@ -79,20 +83,29 @@ import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.themePresetPreviewColors
 import com.fitnesspro.core.domain.reminder.WorkoutReminderScheduler
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.domain.repository.WorkoutRepository
+import com.fitnesspro.core.media.sound.AlarmSoundPlayer
+import com.fitnesspro.core.media.sound.RestSoundStore
+import com.fitnesspro.core.model.CalorieEstimationMode
 import com.fitnesspro.core.model.CustomThemeSlot
 import com.fitnesspro.core.model.DistanceUnit
 import com.fitnesspro.core.model.OneRmFormula
 import com.fitnesspro.core.model.PlanSortOrder
+import com.fitnesspro.core.model.RestSoundRef
 import com.fitnesspro.core.model.ThemeMode
 import com.fitnesspro.core.model.ThemePreset
 import com.fitnesspro.core.model.WeightUnit
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import javax.inject.Inject
 
 import com.fitnesspro.core.designsystem.R as DesignSystemR
@@ -107,14 +120,26 @@ data class SettingsUiState(
     val defaultRestSeconds: Int = 90,
     val autoStartRestTimer: Boolean = true,
     val restSoundEnabled: Boolean = true,
+    /** 铃声来源（RestSoundRef 格式）；null = 系统默认闹铃音 */
+    val restSoundUri: String? = null,
+    val restSoundName: String? = null,
+    /** 最长响铃秒数；0 = 一直响到手动停止 */
+    val restSoundDurationSeconds: Int = 30,
+    val restSoundLoopEnabled: Boolean = true,
     val restVibrationEnabled: Boolean = true,
     val restTtsEnabled: Boolean = false,
+    val voiceCoachEnabled: Boolean = false,
+    val voiceCoachExerciseIntro: Boolean = true,
+    val voiceCoachSetIntro: Boolean = true,
+    val voiceCoachRestCue: Boolean = true,
+    val voiceCoachDuckMusic: Boolean = true,
     val keepScreenOn: Boolean = true,
     val autoFillFromLastSession: Boolean = true,
     val weightStepKg: Double = 2.5,
     val showRpe: Boolean = false,
     val includeWarmupInVolume: Boolean = false,
     val oneRmFormula: OneRmFormula = OneRmFormula.AUTO,
+    val calorieEstimationMode: CalorieEstimationMode = CalorieEstimationMode.WORK,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val themePreset: ThemePreset = ThemePreset.BENTO_SOFT,
     val customAppBarColor: Long? = null,
@@ -134,6 +159,8 @@ val wallpaperOpacity: Float = 0.35f,
     val age: Int? = null,
     val gender: String? = null,
     val activityLevel: String = "MODERATE",
+    val recentSessionCount: Int? = null,
+    val recentAvgMinutes: Int? = null,
     val crashReportingEnabled: Boolean = false,
     val mediaFileCount: Int = 0,
     val mediaTotalBytes: Long = 0L,
@@ -147,6 +174,9 @@ val wallpaperOpacity: Float = 0.35f,
 /** 壁纸图片固定复制为该文件名（filesDir 下） */
 private const val WALLPAPER_FILE = "wallpaper.jpg"
 
+/** 试听最多响 6 秒，避免误触后铃声一直放 */
+private const val SOUND_PREVIEW_MS = 6_000L
+
 /** 头像图片固定复制为该文件名（filesDir 下），分享卡片从本地读取 */
 private const val AVATAR_FILE = "avatar.jpg"
 /** 256×256 正方形缩略图：设置头像时同步生成，分享卡片直接引用 */
@@ -158,10 +188,35 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val maintenance: MaintenanceRepository,
     private val reminderScheduler: WorkoutReminderScheduler,
+    private val workoutRepository: WorkoutRepository,
 ) : ViewModel() {
 
     private val localUi = MutableStateFlow(LocalUi())
     private val mediaStats = maintenance.stats
+
+    init {
+        // 活动水平是 NEAT（训练之外）口径：这里只把近 28 天训练量作为参考，
+        // 不自动改档 —— 自动把训练频次折算进活动系数，等于又把训练算了两遍
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val since = now - 28L * 24 * 60 * 60 * 1000
+            val sessions = runCatching {
+                workoutRepository.observeHistoryInRange(since, now).first()
+            }.getOrDefault(emptyList())
+            val avgMinutes = sessions
+                .map { it.durationSeconds }
+                .filter { it > 0 }
+                .average()
+                .takeIf { !it.isNaN() }
+                ?.roundToInt()
+            localUi.update {
+                it.copy(
+                    recentSessionCount = sessions.size,
+                    recentAvgMinutes = avgMinutes,
+                )
+            }
+        }
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settings.settings,
@@ -175,14 +230,24 @@ class SettingsViewModel @Inject constructor(
             defaultRestSeconds = user.defaultRestSeconds,
             autoStartRestTimer = user.autoStartRestTimer,
             restSoundEnabled = user.restSoundEnabled,
+            restSoundUri = user.restSoundUri,
+            restSoundName = user.restSoundName,
+            restSoundDurationSeconds = user.restSoundDurationSeconds,
+            restSoundLoopEnabled = user.restSoundLoopEnabled,
             restVibrationEnabled = user.restVibrationEnabled,
             restTtsEnabled = user.restTtsEnabled,
+            voiceCoachEnabled = user.voiceCoachEnabled,
+            voiceCoachExerciseIntro = user.voiceCoachExerciseIntro,
+            voiceCoachSetIntro = user.voiceCoachSetIntro,
+            voiceCoachRestCue = user.voiceCoachRestCue,
+            voiceCoachDuckMusic = user.voiceCoachDuckMusic,
             keepScreenOn = user.keepScreenOnDuringWorkout,
             autoFillFromLastSession = user.autoFillFromLastSession,
             weightStepKg = user.weightStepKg,
             showRpe = user.showRpe,
             includeWarmupInVolume = user.includeWarmupInVolume,
             oneRmFormula = user.oneRmFormula,
+            calorieEstimationMode = user.calorieEstimationMode,
             themeMode = user.themeMode,
             themePreset = user.themePreset,
             customAppBarColor = user.customAppBarColor,
@@ -203,6 +268,8 @@ class SettingsViewModel @Inject constructor(
             age = user.age,
             gender = user.gender,
             activityLevel = user.activityLevel,
+            recentSessionCount = local.recentSessionCount,
+            recentAvgMinutes = local.recentAvgMinutes,
             crashReportingEnabled = user.crashReportingEnabled,
             mediaFileCount = media.fileCount,
             mediaTotalBytes = media.totalBytes,
@@ -229,14 +296,43 @@ class SettingsViewModel @Inject constructor(
 
     fun setAutoStartRest(enabled: Boolean) = launch { settings.setAutoStartRestTimer(enabled) }
     fun setRestSound(enabled: Boolean) = launch { settings.setRestSoundEnabled(enabled) }
+
+    /** 更换铃声；ref 为 null 表示恢复系统默认闹铃音 */
+    fun setRestSoundSource(ref: String?, displayName: String?) = launch {
+        settings.setRestSound(ref, displayName)
+    }
+
+    fun setRestSoundDuration(seconds: Int) = launch {
+        settings.setRestSoundDurationSeconds(seconds)
+    }
+
+    fun setRestSoundLoop(enabled: Boolean) = launch {
+        settings.setRestSoundLoopEnabled(enabled)
+    }
+
+    /** "一直响到手动停止"开关：用 0 秒表达无限；关掉时回到默认 30 秒 */
+    fun setRestSoundUnlimited(enabled: Boolean) = launch {
+        settings.setRestSoundDurationSeconds(if (enabled) 0 else 30)
+    }
+
+    fun onSoundImportFailed(message: String) = publish(message)
+
     fun setRestVibration(enabled: Boolean) = launch { settings.setRestVibrationEnabled(enabled) }
     fun setRestTts(enabled: Boolean) = launch { settings.setRestTtsEnabled(enabled) }
+
+    fun setVoiceCoach(enabled: Boolean) = launch { settings.setVoiceCoachEnabled(enabled) }
+    fun setVoiceCoachExercise(enabled: Boolean) = launch { settings.setVoiceCoachExerciseIntro(enabled) }
+    fun setVoiceCoachSet(enabled: Boolean) = launch { settings.setVoiceCoachSetIntro(enabled) }
+    fun setVoiceCoachRest(enabled: Boolean) = launch { settings.setVoiceCoachRestCue(enabled) }
+    fun setVoiceCoachDuck(enabled: Boolean) = launch { settings.setVoiceCoachDuckMusic(enabled) }
     fun setKeepScreenOn(enabled: Boolean) = launch { settings.setKeepScreenOn(enabled) }
     fun setAutoFill(enabled: Boolean) = launch { settings.setAutoFillFromLastSession(enabled) }
     fun setWeightStep(step: Double) = launch { settings.setWeightStepKg(step) }
     fun setShowRpe(enabled: Boolean) = launch { settings.setShowRpe(enabled) }
     fun setIncludeWarmup(enabled: Boolean) = launch { settings.setIncludeWarmupInVolume(enabled) }
     fun setOneRmFormula(formula: OneRmFormula) = launch { settings.setOneRmFormula(formula) }
+    fun setCalorieEstimationMode(mode: CalorieEstimationMode) =
+        launch { settings.setCalorieEstimationMode(mode) }
 
     // ---- 显示 ----
     fun setTheme(mode: ThemeMode) = launch { settings.setThemeMode(mode) }
@@ -336,7 +432,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { block() }
     }
 
-    private data class LocalUi(val message: String? = null)
+    private data class LocalUi(
+        val message: String? = null,
+        /** 近 28 天训练次数（活动水平的参考信息） */
+        val recentSessionCount: Int? = null,
+        val recentAvgMinutes: Int? = null,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -416,6 +517,124 @@ fun SettingsScreen(
     ) { granted ->
         if (granted) viewModel.setReminderEnabled(true)
         else viewModel.setReminderEnabled(false)
+    }
+
+    // ---- 休息结束提示音：系统自带铃声 / 本地音频 / 试听 ----
+    var showSoundDialog by remember { mutableStateOf(false) }
+    val previewScope = rememberCoroutineScope()
+    val previewPlayer = remember { AlarmSoundPlayer(context) }
+    DisposableEffect(Unit) { onDispose { previewPlayer.stop() } }
+
+    // 系统铃声选择器：返回的是 content://media/... 的 Uri，直接交给播放器读，
+    // 不需要任何存储权限（选择器会临时授予读取权）。
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val picked = pickedRingtoneUri(result.data)
+        if (picked == null) {
+            // 用户在系统选择器里选了"默认"
+            viewModel.setRestSoundSource(null, null)
+        } else {
+            val title = runCatching { RingtoneManager.getRingtone(context, picked)?.getTitle(context) }
+                .getOrNull()
+            viewModel.setRestSoundSource(
+                picked.toString(),
+                title ?: context.getString(R.string.settings_rest_sound_system),
+            )
+        }
+    }
+
+    // 本地音频：SAF 选完立刻复制进 filesDir，不依赖会被撤销的 content:// 持久授权。
+    // audio/* 之外再列常见 mime，覆盖部分文件管理器对 ogg/flac 的分类差异。
+    val audioFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        RestSoundStore.import(context, uri)
+            .onSuccess { (ref, name) -> viewModel.setRestSoundSource(ref, name) }
+            .onFailure {
+                viewModel.onSoundImportFailed(
+                    context.getString(R.string.settings_rest_sound_import_failed),
+                )
+            }
+    }
+
+    fun ringtonePickerIntent(): Intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+        putExtra(
+            RingtoneManager.EXTRA_RINGTONE_TITLE,
+            context.getString(R.string.settings_rest_sound_picker_title),
+        )
+        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+        val existing = state.restSoundUri
+            ?.takeIf { !RestSoundRef.isLocal(it) }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
+    }
+
+    if (showSoundDialog) {
+        AlertDialog(
+            onDismissRequest = { showSoundDialog = false },
+            title = { Text(stringResource(R.string.settings_rest_sound_dialog_title)) },
+            text = {
+                Column {
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSoundDialog = false
+                            viewModel.setRestSoundSource(null, null)
+                        },
+                    ) { Text(stringResource(R.string.settings_rest_sound_use_default)) }
+
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSoundDialog = false
+                            runCatching { ringtonePickerLauncher.launch(ringtonePickerIntent()) }
+                        },
+                    ) { Text(stringResource(R.string.settings_rest_sound_pick_system)) }
+
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSoundDialog = false
+                            runCatching {
+                                audioFileLauncher.launch(
+                                    arrayOf(
+                                        "audio/*",
+                                        "audio/mpeg",
+                                        "audio/mp4",
+                                        "audio/ogg",
+                                        "application/ogg",
+                                        "audio/flac",
+                                        "audio/wav",
+                                    ),
+                                )
+                            }
+                        },
+                    ) { Text(stringResource(R.string.settings_rest_sound_pick_file)) }
+
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            previewPlayer.play(state.restSoundUri, state.restSoundLoopEnabled)
+                            // 循环开启时铃声不会自己停，试听必须由 UI 兜一个上限
+                            previewScope.launch {
+                                delay(SOUND_PREVIEW_MS)
+                                previewPlayer.stop()
+                            }
+                        },
+                    ) { Text(stringResource(R.string.settings_rest_sound_preview)) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSoundDialog = false }) {
+                    Text(stringResource(R.string.settings_cancel))
+                }
+            },
+        )
     }
 
     Scaffold(
@@ -597,6 +816,21 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    // 训练量只作参考：训练消耗已经单独累加，不能再折进活动系数
+                    Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                    Text(
+                        text = if ((state.recentSessionCount ?: 0) > 0) {
+                            stringResource(
+                                R.string.settings_activity_hint,
+                                state.recentSessionCount ?: 0,
+                                state.recentAvgMinutes ?: 0,
+                            )
+                        } else {
+                            stringResource(R.string.settings_activity_hint_empty)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(FitnessTheme.spacing.s))
                 }
             }
@@ -669,6 +903,57 @@ fun SettingsScreen(
                     onCheckedChange = viewModel::setRestSound,
                 )
             }
+            item(key = "rest-sound-source") {
+                val label = when {
+                    state.restSoundUri == null -> stringResource(R.string.settings_rest_sound_default)
+                    RestSoundRef.isLocal(state.restSoundUri) ->
+                        state.restSoundName ?: stringResource(R.string.settings_rest_sound_local)
+                    else -> state.restSoundName ?: stringResource(R.string.settings_rest_sound_system)
+                }
+                ClickableRow(
+                    title = stringResource(R.string.settings_rest_sound_source),
+                    subtitle = label + "\n" + stringResource(R.string.settings_rest_sound_source_desc),
+                    onClick = { showSoundDialog = true },
+                )
+            }
+            item(key = "rest-sound-loop") {
+                SwitchRow(
+                    title = stringResource(R.string.settings_rest_sound_loop),
+                    subtitle = stringResource(R.string.settings_rest_sound_loop_desc),
+                    checked = state.restSoundLoopEnabled,
+                    onCheckedChange = viewModel::setRestSoundLoop,
+                )
+            }
+            item(key = "rest-sound-unlimited") {
+                SwitchRow(
+                    title = stringResource(R.string.settings_rest_sound_unlimited),
+                    subtitle = stringResource(R.string.settings_rest_sound_unlimited_desc),
+                    checked = state.restSoundDurationSeconds == 0,
+                    onCheckedChange = viewModel::setRestSoundUnlimited,
+                )
+            }
+            item(key = "rest-sound-duration") {
+                val unlimited = state.restSoundDurationSeconds == 0
+                SliderRow(
+                    title = stringResource(R.string.settings_rest_sound_duration),
+                    valueText = if (unlimited) {
+                        stringResource(R.string.settings_rest_sound_unlimited)
+                    } else {
+                        stringResource(
+                            R.string.settings_rest_sound_duration_value,
+                            state.restSoundDurationSeconds,
+                        )
+                    },
+                    value = state.restSoundDurationSeconds.toFloat().coerceIn(5f, 120f),
+                    valueRange = 5f..120f,
+                    steps = 22,
+                    enabled = !unlimited,
+                    subtitle = stringResource(R.string.settings_rest_sound_duration_desc),
+                    onValueChange = {
+                        viewModel.setRestSoundDuration(it.roundToInt().coerceIn(5, 120))
+                    },
+                )
+            }
             item(key = "rest-vibration") {
                 SwitchRow(
                     title = stringResource(R.string.settings_rest_vibration),
@@ -682,6 +967,47 @@ fun SettingsScreen(
                     checked = state.restTtsEnabled,
                     onCheckedChange = viewModel::setRestTts,
                 )
+            }
+            // 训练语音教练：总开关 + 分项。默认全关，用户主动打开才会出声。
+            item(key = "voice-coach") {
+                SwitchRow(
+                    title = stringResource(R.string.settings_voice_coach),
+                    subtitle = stringResource(R.string.settings_voice_coach_desc),
+                    checked = state.voiceCoachEnabled,
+                    onCheckedChange = viewModel::setVoiceCoach,
+                )
+            }
+            if (state.voiceCoachEnabled) {
+                item(key = "voice-coach-exercise") {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_voice_coach_exercise),
+                        subtitle = stringResource(R.string.settings_voice_coach_exercise_desc),
+                        checked = state.voiceCoachExerciseIntro,
+                        onCheckedChange = viewModel::setVoiceCoachExercise,
+                    )
+                }
+                item(key = "voice-coach-set") {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_voice_coach_set),
+                        checked = state.voiceCoachSetIntro,
+                        onCheckedChange = viewModel::setVoiceCoachSet,
+                    )
+                }
+                item(key = "voice-coach-rest") {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_voice_coach_rest),
+                        checked = state.voiceCoachRestCue,
+                        onCheckedChange = viewModel::setVoiceCoachRest,
+                    )
+                }
+                item(key = "voice-coach-duck") {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_voice_coach_duck),
+                        subtitle = stringResource(R.string.settings_voice_coach_duck_desc),
+                        checked = state.voiceCoachDuckMusic,
+                        onCheckedChange = viewModel::setVoiceCoachDuck,
+                    )
+                }
             }
             item(key = "keep-screen-on") {
                 SwitchRow(
@@ -728,6 +1054,23 @@ fun SettingsScreen(
                         }
                     },
                     onSelect = viewModel::setOneRmFormula,
+                )
+            }
+            // 卡路里口径：做功模式只看实际做功时间，整场模式按总时长 × MET（含组间休息）。
+            // 两种都自洽，混着比较才会觉得"误差大"，所以交给用户明确选一种。
+            item(key = "calorie-mode") {
+                EnumRow(
+                    title = stringResource(R.string.settings_calorie_mode),
+                    subtitle = stringResource(R.string.settings_calorie_mode_desc),
+                    options = CalorieEstimationMode.entries.toList(),
+                    selected = state.calorieEstimationMode,
+                    labelOf = {
+                        when (it) {
+                            CalorieEstimationMode.WORK -> stringResource(R.string.settings_calorie_mode_work)
+                            CalorieEstimationMode.SESSION -> stringResource(R.string.settings_calorie_mode_session)
+                        }
+                    },
+                    onSelect = viewModel::setCalorieEstimationMode,
                 )
             }
 
@@ -1436,6 +1779,15 @@ private fun CustomColorPickerDialog(
     )
 }
 
+/** 系统铃声选择器返回的 Uri；兼容 TIRAMISU 前后两种 getParcelableExtra 签名 */
+@Suppress("DEPRECATION")
+private fun pickedRingtoneUri(data: Intent?): Uri? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+    } else {
+        data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+    }
+
 // ---------------------------------------------------------------------------
 // 通用行组件
 // ---------------------------------------------------------------------------
@@ -1491,6 +1843,8 @@ private fun SliderRow(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
     onValueChange: (Float) -> Unit,
+    enabled: Boolean = true,
+    subtitle: String? = null,
 ) {
     Column(Modifier.padding(horizontal = FitnessTheme.spacing.m, vertical = FitnessTheme.spacing.s)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1501,7 +1855,20 @@ private fun SliderRow(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Slider(value = value, onValueChange = onValueChange, valueRange = valueRange, steps = steps)
+        subtitle?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            enabled = enabled,
+        )
     }
 }
 

@@ -53,6 +53,11 @@ fun TrendLineChart(
     contentDescription: String? = null,
     /** 页面强调色：默认跟随 `FitnessTheme.accent`（各一级页面不同，风格统一） */
     accent: Color? = null,
+    /**
+     * X 轴日期标签（1~3 个，依次画在左 / 中 / 右）。
+     * 趋势图的横轴是"第几天"，没有标签用户无法判断这段曲线覆盖哪段时间。
+     */
+    axisLabels: List<String> = emptyList(),
 ) {
     Box(
         modifier = modifier
@@ -93,10 +98,15 @@ fun TrendLineChart(
         ) {
             val w = size.width
             val h = size.height
+            // 有日期标签时把底部让给 X 轴文字，避免压在最下面那条网格线上。
+            // 预留高度按字号算而不是写死像素：系统字体放大后，写死的值会让标签重新压到线上。
+            val labelTextSize = 28f
+            val axisReserve = if (axisLabels.isEmpty()) 0f else labelTextSize * 1.4f
+            val plotH = h - axisReserve
 
             // 三条水平参考线
             repeat(3) { index ->
-                val y = h * index / 2f
+                val y = plotH * index / 2f
                 drawLine(
                     color = gridColor,
                     start = Offset(0f, y),
@@ -108,7 +118,7 @@ fun TrendLineChart(
             fun pointAt(index: Int): Offset {
                 val x = if (points.size == 1) w / 2f else w * index / (points.size - 1).toFloat()
                 val ratio = (points[index] - minValue) / span
-                val y = h - ratio * h
+                val y = plotH - ratio * plotH
                 return Offset(x, y)
             }
 
@@ -132,12 +142,36 @@ fun TrendLineChart(
             // 最大值 / 最小值标注（用原生 canvas 画文字，避免 Compose 文本在 draw scope 中的限制）
             val paint = android.graphics.Paint().apply {
                 color = labelColor.toArgbCompat()
-                textSize = 28f
+                textSize = labelTextSize
                 isAntiAlias = true
             }
             drawContext.canvas.nativeCanvas.apply {
                 drawText(valueFormatter(maxValue), w + 8f, 32f, paint)
-                drawText(valueFormatter(minValue), w + 8f, h, paint)
+                drawText(valueFormatter(minValue), w + 8f, plotH, paint)
+
+                // X 轴日期：1~3 个标签，分别左对齐 / 居中 / 右对齐
+                if (axisLabels.isNotEmpty()) {
+                    val labels = if (axisLabels.size > 3) {
+                        listOf(axisLabels.first(), axisLabels[axisLabels.size / 2], axisLabels.last())
+                    } else {
+                        axisLabels
+                    }
+                    // 基线贴底会让文字下缘被裁掉几个像素，留 4px 给下沉字形
+                    val baseline = h - 4f
+                    labels.forEachIndexed { index, label ->
+                        val textWidth = paint.measureText(label)
+                        val x = when (labels.size) {
+                            1 -> (w - textWidth) / 2f
+                            2 -> if (index == 0) 0f else w - textWidth
+                            else -> when (index) {
+                                0 -> 0f
+                                labels.lastIndex -> w - textWidth
+                                else -> (w - textWidth) / 2f
+                            }
+                        }
+                        drawText(label, x, baseline, paint)
+                    }
+                }
             }
         }
     }

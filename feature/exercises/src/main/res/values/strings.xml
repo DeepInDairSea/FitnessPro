@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 历史最佳记录 -->
+    <string name="exercises_best_weight">最佳 %1$s %2$s × %3$d</string>
+    <string name="exercises_sort_menu">排序</string>
+    <string name="exercises_move_up">上移</string>
+    <string name="exercises_move_down">下移</string>
+    <string name="exercises_best_distance">最远 %1$s m</string>
+    <string name="exercises_best_reps">最多次数 %1$d</string>
+    <string name="exercises_picker_create">新建动作</string>
+    <string name="exercises_detail_pr_manage">纪录管理</string>
+    <string name="exercises_detail_pr_rebuild">按历史重算纪录</string>
+    <string name="exercises_detail_pr_clear">清除全部纪录</string>
+    <string name="exercises_detail_pr_clear_title">清除全部纪录？</string>
+    <string name="exercises_detail_pr_clear_message">只删除纪录，不会删除历史训练数据；之后可以随时用「按历史重算纪录」重建。</string>
+    <string name="exercises_detail_pr_delete">删除</string>
     <string name="exercises_title">动作库</string>
 
 <string name="exercises_delete_confirm_title">删除动作「%1$s」？</string>
@@ -36,6 +50,7 @@
     <string name="exercise_edit_exit_stay">继续编辑</string>
     <string name="exercises_search_hint">搜索动作名或别名</string>
     <string name="exercises_tab_all">全部</string>
+    <string name="exercises_tab_cardio">有氧</string>
     <string name="exercises_tab_favorites">收藏</string>
     <string name="exercises_tab_recent">最近使用</string>
     <string name="exercises_tab_custom">自定义</string>

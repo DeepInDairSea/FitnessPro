@@ -62,6 +62,7 @@ import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.component.SoftCard
 import com.fitnesspro.core.designsystem.component.SwipeRevealBox
 import com.fitnesspro.core.designsystem.component.deleteRevealAction
+import com.fitnesspro.core.designsystem.axisDateLabels
 import com.fitnesspro.core.designsystem.component.TrendLineChart
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.NumericSize
@@ -111,6 +112,8 @@ data class BodyUiState(
     val weightSeries: List<Float> = emptyList(),
     /** 当前选中趋势维度对应的数据序列（按时间正序） */
     val trendSeries: List<Float> = emptyList(),
+    /** 与 trendSeries 一一对应的日期，趋势图横轴标签用 */
+    val trendEpochDays: List<Long> = emptyList(),
     val trendMetric: BodyMetric = BodyMetric.WEIGHT,
     val todayEpochDay: Long = 0L,
     val lastMessage: String? = null,
@@ -172,26 +175,47 @@ class BodyViewModel @Inject constructor(
         // observeAll 是按日期倒序的；趋势图需要正序，否则线会从右往左画
         val ascending = records.sortedBy { it.epochDay }
         val unit = userSettings.weightUnit
-        // 趋势序列按当前维度取值；体重/肌肉量换算成用户单位，纵轴单位随之变化
-        val series = when (metric) {
+        // 趋势序列按当前维度取值；体重/肌肉量换算成用户单位，纵轴单位随之变化。
+        // 数值与日期成对取出：mapNotNull 会丢掉该项为空的记录，日期必须跟着同一套过滤，
+        // 否则横轴标签会指向与曲线点不对应的日期
+        val samples = when (metric) {
             BodyMetric.WEIGHT -> ascending.mapNotNull { m ->
-                m.weightKg?.let { UnitConversion.fromKg(it, unit).toFloat() }
+                m.weightKg?.let { m.epochDay to UnitConversion.fromKg(it, unit).toFloat() }
             }
-            BodyMetric.BODY_FAT -> ascending.mapNotNull { it.bodyFatPercent?.toFloat() }
+            BodyMetric.BODY_FAT -> ascending.mapNotNull { m ->
+                m.bodyFatPercent?.let { m.epochDay to it.toFloat() }
+            }
             BodyMetric.MUSCLE_MASS -> ascending.mapNotNull { m ->
-                m.muscleMassKg?.let { UnitConversion.fromKg(it, unit).toFloat() }
+                m.muscleMassKg?.let { m.epochDay to UnitConversion.fromKg(it, unit).toFloat() }
             }
-            BodyMetric.HEIGHT -> ascending.mapNotNull { it.heightCm?.toFloat() }
-            BodyMetric.VISCERAL_FAT -> ascending.mapNotNull { it.visceralFatLevel?.toFloat() }
-            BodyMetric.WAIST -> ascending.mapNotNull { it.waistCm?.toFloat() }
-            BodyMetric.HIP -> ascending.mapNotNull { it.hipCm?.toFloat() }
-            BodyMetric.ARM -> ascending.mapNotNull { it.armCm?.toFloat() }
-            BodyMetric.THIGH -> ascending.mapNotNull { it.thighCm?.toFloat() }
-            BodyMetric.CALF -> ascending.mapNotNull { it.calfCm?.toFloat() }
+            BodyMetric.HEIGHT -> ascending.mapNotNull { m ->
+                m.heightCm?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.VISCERAL_FAT -> ascending.mapNotNull { m ->
+                m.visceralFatLevel?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.WAIST -> ascending.mapNotNull { m ->
+                m.waistCm?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.HIP -> ascending.mapNotNull { m ->
+                m.hipCm?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.ARM -> ascending.mapNotNull { m ->
+                m.armCm?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.THIGH -> ascending.mapNotNull { m ->
+                m.thighCm?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.CALF -> ascending.mapNotNull { m ->
+                m.calfCm?.let { m.epochDay to it.toFloat() }
+            }
             // BMR 在写入时已估算并入库 —— 这里直接读出来即可，
             // 因此历史 BMR 走势与体重的变动是真实对应关系，而不是"假设今天的体重 = 那时的体重"
-            BodyMetric.BMR -> ascending.mapNotNull { it.bmr?.toFloat() }
+            BodyMetric.BMR -> ascending.mapNotNull { m ->
+                m.bmr?.let { m.epochDay to it.toFloat() }
+            }
         }
+        val series = samples.map { it.second }
 
         // 顶部的"今日 BMR/TDEE" 卡片显示最新一条记录里存的 BMR——
         // 每次保存身体数据体重/身高都会自动重新估算并入库；
@@ -220,6 +244,7 @@ class BodyViewModel @Inject constructor(
                     m.weightKg?.let { UnitConversion.fromKg(it, unit).toFloat() }
                 },
             trendSeries = series,
+            trendEpochDays = samples.map { it.first },
             trendMetric = metric,
             todayEpochDay = time.todayEpochDay(),
             lastMessage = msg,
@@ -691,6 +716,7 @@ fun BodyScreen(
                     emptyText = stringResource(BodyR.string.body_trend_empty),
                     valueFormatter = { metricValueFormatter(state.trendMetric, state.unit, it) },
                     contentDescription = "趋势图，共 ${state.trendSeries.size} 个数据点",
+                    axisLabels = axisDateLabels(state.trendEpochDays),
                 )
             }
 

@@ -56,11 +56,27 @@
 
     <!-- 动作类型 -->
     <string name="exercise_type_weight_reps">重量 × 次数</string>
+
+    <!-- 有氧运动类型 -->
+    <string name="cardio_outdoor_run">户外跑步</string>
+    <string name="cardio_treadmill">跑步机</string>
+    <string name="cardio_walking">散步 / 快走</string>
+    <string name="cardio_hiking">登山徒步</string>
+    <string name="cardio_cycling">骑行</string>
+    <string name="cardio_elliptical">椭圆机</string>
+    <string name="cardio_rowing">划船机</string>
+    <string name="cardio_jump_rope">跳绳</string>
+    <string name="cardio_swimming">游泳</string>
     <string name="exercise_type_reps_only">仅次数（自重）</string>
     <string name="exercise_type_weight_time">重量 × 时长</string>
     <string name="exercise_type_time">仅时长</string>
     <string name="exercise_type_distance_time">距离 × 时长</string>
+    <string name="exercise_type_reps_time">次数 × 时长</string>
     <string name="exercise_type_weight_distance_time">重量 × 距离 × 时长</string>
+    <!-- 有氧计量维度：告诉用户这一格填什么 -->
+    <string name="cardio_measure_distance">按距离与时长</string>
+    <string name="cardio_measure_reps">按跳数与时长</string>
+    <string name="cardio_measure_time">按时长</string>
 
     <!-- 肌群 -->
     <string name="muscle_chest">胸</string>
@@ -112,6 +128,14 @@
     <string name="set_type_drop">递减组</string>
     <string name="set_type_failure">力竭组</string>
     <string name="set_type_amrap">AMRAP</string>
+
+    <!-- 计划动作角色：一天里的动作分主次，而不是一串平铺 -->
+    <string name="exercise_role_main">主攻</string>
+    <string name="exercise_role_review">复习</string>
+    <string name="exercise_role_accessory">顺带</string>
+    <string name="exercise_role_main_hint">当天主要训练量，最后 1~2 组练到推不动</string>
+    <string name="exercise_role_review_hint">给已练部位补容量，不追求加重</string>
+    <string name="exercise_role_accessory_hint">腿、核心等附加项，主攻打完顺手带一下</string>
 
     <!-- PR 类型 -->
     <string name="pr_max_weight">单次最大重量</string>

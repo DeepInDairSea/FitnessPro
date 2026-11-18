@@ -8,16 +8,40 @@
         CAMERA                        —— 拍摄走系统相机 Intent，不需要该权限
         READ_MEDIA_*                  —— 相册选择走 Photo Picker / SAF，主路径零存储权限
         READ_EXTERNAL_STORAGE         —— 同上
-        FOREGROUND_SERVICE* / WAKE_LOCK —— 休息计时不使用前台服务
-        SCHEDULE_EXACT_ALARM          —— 休息计时使用无需权限的 setAndAllowWhileIdle
+        WAKE_LOCK                     —— 播放/闹钟由系统持有唤醒锁，无需自行申请
         MANAGE_EXTERNAL_STORAGE       —— 商店政策禁止
         QUERY_ALL_PACKAGES            —— 无必要
+        USE_EXACT_ALARM              —— 商店政策限制为闹钟/日历类应用；
+                                         我们用 setAlarmClock() 走系统认可的闹钟路径
+
+      2026-11 变更：**倒计时**依旧零前台服务（SystemUI Chronometer），
+      但"响铃时长可自定义 + 默认循环"要求播放进程长时间存活，
+      goAsync() 的几秒窗口不够用，因此新增一个只在响铃期间存在的 mediaPlayback 前台服务。
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 仅用于休息结束后的响铃播放；不常驻 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 拿到精确闹钟权限时用 setExactAndAllowWhileIdle；未授予时由 setAlarmClock 兜底。
+         两者都不行才退到非精确闹钟，避免 Doze 下"倒计时到负数了还不响"。 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!--
+      有氧运动记录：息屏/后台持续取点必须有 FINE_LOCATION + location 型前台服务。
+      ACTIVITY_RECOGNITION 只影响 TYPE_STEP_COUNTER（API 29+ 要求），
+      用户拒绝时自动降级为「只记 GPS/时长、步数为 0」，不阻断记录。
+      不申请 ACCESS_BACKGROUND_LOCATION：我们只在可见通知的前台服务期间取位置，
+      "始终允许"会显著抬高隐私成本，也不需要。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <!--
       分享卡片"保存到相册"：Android 10+ 走 MediaStore 无需权限；
       仅 9 及以下需要运行时存储权限（maxSdkVersion 28 限定，不影响商店审核口径）。
@@ -56,10 +80,22 @@
             </intent-filter>
         </activity>
 
-        <!-- 休息计时到点提醒：由 AlarmManager 唤起，不需要前台服务 -->
+        <!-- 休息计时到点提醒：由 AlarmManager 唤起；倒计时本身不需要前台服务 -->
         <receiver
             android:name="com.fitnesspro.feature.workout.timer.RestAlarmReceiver"
             android:exported="false" />
+
+        <!-- 响铃播放：只在"休息结束 → 用户停止或时长用尽"这段时间内存在，播完即 stopSelf -->
+        <service
+            android:name="com.fitnesspro.feature.workout.timer.RestAlarmSoundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 有氧采集：只在用户点「开始记录」到「结束」期间存在，带持续通知 -->
+        <service
+            android:name="com.fitnesspro.feature.workout.cardio.CardioTrackingService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <!-- 开机后清理已过期的休息计时状态（闹钟已被系统清除，不做恢复） -->
         <receiver

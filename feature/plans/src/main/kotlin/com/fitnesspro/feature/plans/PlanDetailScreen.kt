@@ -65,7 +65,9 @@ import androidx.lifecycle.viewModelScope
 import com.fitnesspro.core.designsystem.R
 import com.fitnesspro.core.designsystem.component.EmptyState
 import com.fitnesspro.core.designsystem.component.ErrorState
+import com.fitnesspro.core.designsystem.component.ExerciseRoleChip
 import com.fitnesspro.core.designsystem.component.LabelChip
+import com.fitnesspro.core.designsystem.component.roleAccentColor
 import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.formatDuration
 import com.fitnesspro.core.designsystem.labelRes
@@ -75,9 +77,11 @@ import com.fitnesspro.core.domain.calculator.RepsRange
 import com.fitnesspro.core.domain.repository.PlanRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.PlanDetail
 import com.fitnesspro.core.model.PlanExerciseItem
+import com.fitnesspro.core.model.roleBlocks
 import com.fitnesspro.core.data.workout.PrefillMode
 import com.fitnesspro.core.data.workout.WorkoutSessionManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -357,7 +361,11 @@ fun PlanDetailScreen(
                     // （只有一个部位时不插标题，避免噪音）
                     items(sectionedPlanRows(plan.exercises), key = { it.key }) { row ->
                         when (row) {
-                            is PlanRow.Section -> MuscleSectionHeader(row.muscle)
+                            is PlanRow.Section -> RoleSectionHeader(
+                                role = row.role,
+                                exerciseCount = row.exerciseCount,
+                                totalSets = row.totalSets,
+                            )
                             is PlanRow.Item -> PlanExerciseCard(
                                 item = row.item,
                                 globalRestSeconds = state.globalRestSeconds,
@@ -370,12 +378,18 @@ fun PlanDetailScreen(
     }
 }
 
-/** 计划详情列表的一行：部位分区标题 / 动作卡 */
+/** 计划详情列表的一行：角色分区标题 / 动作卡 */
 private sealed interface PlanRow {
     val key: String
 
-    data class Section(val muscle: MuscleGroup?) : PlanRow {
-        override val key: String = "section-${muscle?.name ?: "none"}"
+    data class Section(
+        val role: ExerciseRole,
+        val exerciseCount: Int,
+        val totalSets: Int,
+        /** 同一角色可能连续出现多段，key 必须带段号，否则 LazyColumn 会撞 key */
+        val blockIndex: Int,
+    ) : PlanRow {
+        override val key: String = "section-${role.name}-$blockIndex"
     }
 
     data class Item(val item: PlanExerciseItem) : PlanRow {
@@ -383,21 +397,31 @@ private sealed interface PlanRow {
     }
 }
 
-/** 按主要肌群切分计划动作；只有一个部位时平铺，不插标题 */
+/**
+ * 按角色切分计划动作：只在角色**变化处**插标题，绝不重排顺序。
+ * 整份计划只有一种角色时平铺（老计划全是主攻，加标题纯属噪音）。
+ */
 private fun sectionedPlanRows(exercises: List<PlanExerciseItem>): List<PlanRow> {
-    val groups = exercises.groupBy { it.exercise.primaryMuscle }
-    if (groups.size <= 1) return exercises.map { PlanRow.Item(it) }
+    val blocks = exercises.roleBlocks { it.role }
+    if (blocks.size <= 1) return exercises.map { PlanRow.Item(it) }
     return buildList {
-        groups.forEach { (muscle, list) ->
-            add(PlanRow.Section(muscle))
-            list.forEach { add(PlanRow.Item(it)) }
+        blocks.forEachIndexed { blockIndex, block ->
+            add(
+                PlanRow.Section(
+                    role = block.role,
+                    exerciseCount = block.items.size,
+                    totalSets = block.items.sumOf { it.targetSets },
+                    blockIndex = blockIndex,
+                ),
+            )
+            block.items.forEach { add(PlanRow.Item(it)) }
         }
     }
 }
 
-/** 部位分区标题：强调色短竖条 + 部位名 */
+/** 角色分区标题：角色短竖条 + 角色名 + 这一块的动作数/总组数。详情页与编辑页共用 */
 @Composable
-private fun MuscleSectionHeader(muscle: MuscleGroup?) {
+internal fun RoleSectionHeader(role: ExerciseRole, exerciseCount: Int, totalSets: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -408,12 +432,22 @@ private fun MuscleSectionHeader(muscle: MuscleGroup?) {
             Modifier
                 .width(6.dp)
                 .height(18.dp)
-                .background(FitnessTheme.accent, RoundedCornerShape(3.dp)),
+                .background(roleAccentColor(role), RoundedCornerShape(3.dp)),
         )
         Spacer(Modifier.width(FitnessTheme.spacing.s))
         Text(
-            text = stringResource((muscle ?: MuscleGroup.OTHER).labelRes()),
+            text = stringResource(role.labelRes()),
             style = MaterialTheme.typography.titleSmall,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = stringResource(
+                com.fitnesspro.feature.plans.R.string.plan_role_summary,
+                exerciseCount,
+                totalSets,
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -437,6 +471,7 @@ private fun PlanExerciseCard(item: PlanExerciseItem, globalRestSeconds: Int) {
                     )
                     Spacer(Modifier.height(FitnessTheme.spacing.xs))
                     Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                        ExerciseRoleChip(item.role)
                         LabelChip(stringResource(item.exercise.type.labelRes()))
                         if (item.supersetTag != null) {
                             LabelChip(
@@ -448,15 +483,27 @@ private fun PlanExerciseCard(item: PlanExerciseItem, globalRestSeconds: Int) {
             }
 
             Spacer(Modifier.height(FitnessTheme.spacing.s))
+            // 计时类动作（平板支撑/侧平板）存的是秒数，按"次"显示会把 60 秒读成 60 次
+            val prescription = RepsRange.parse(item.sets.firstOrNull()?.targetReps).display()
+            val prescriptionText = when {
+                item.exercise.type.usesReps -> stringResource(
+                    com.fitnesspro.feature.plans.R.string.plan_edit_target_reps,
+                    prescription,
+                )
+                item.exercise.type.usesDuration -> stringResource(
+                    com.fitnesspro.feature.plans.R.string.plan_edit_target_seconds,
+                    prescription,
+                )
+                else -> stringResource(
+                    com.fitnesspro.feature.plans.R.string.plan_edit_target_reps,
+                    prescription,
+                )
+            }
             Text(
                 stringResource(
                     com.fitnesspro.feature.plans.R.string.plan_edit_target_sets,
                     item.targetSets,
-                ) + " · " +
-                    stringResource(
-                        com.fitnesspro.feature.plans.R.string.plan_edit_target_reps,
-                        RepsRange.parse(item.sets.firstOrNull()?.targetReps).display(),
-                    ),
+                ) + " · " + prescriptionText,
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(

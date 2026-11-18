@@ -1,5 +1,6 @@
 package com.fitnesspro.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -56,6 +57,12 @@ data class WorkoutSessionEntity(
     val calorieEstimationLevel: String? = null,
     /** 累计消耗对应的"有效训练秒数"基准：UI 实时跳字 = 基准值 + 当前组 MET 估算；v13 新增 */
     val calorieElapsedBaseSeconds: Int? = null,
+    /**
+     * 本次训练使用的卡路里口径（CalorieEstimationMode 枚举名）；v15 新增。
+     * 落库而不是读当前设置：总结页/历史页展示的必须是"当时怎么算的"，
+     * 用户之后切换口径不应该改写旧训练的解释。
+     */
+    val calorieMode: String? = null,
     /** 训练当时的体重快照，用于自重动作的容量计算（体重之后变化不影响历史容量） */
     val bodyWeightKgSnapshot: Double? = null,
     val perceivedEffort: Int? = null,
@@ -100,7 +107,23 @@ data class WorkoutExerciseEntity(
     val typeSnapshot: String,
     val orderIndex: Double,
     val supersetTag: Int? = null,
+    /**
+     * 计划动作角色的快照（ExerciseRole 枚举名）：训练页据此分区。
+     * 快照而不是每次读计划：训练途中改计划不该改变本次训练的分区。
+     */
+    @ColumnInfo(defaultValue = "MAIN")
+    val roleSnapshot: String = "MAIN",
     val restSeconds: Int = 90,
+    /**
+     * 本次训练里这个动作的重量单位（WeightUnit 枚举名）。
+     *
+     * 不同健身房的器械品牌不同（kg 片 / lb 片），单位应当是**动作级、会话级**的：
+     * 用户可以在训练途中临时把某个动作切到磅，历史成绩仍以内部 kg 存储，
+     * 只是展示时换算。null = 跟随全局 UserSettings.weightUnit。
+     *
+     * 只是展示口径，绝不用于改写 workout_set.weightKg / displayWeight / displayUnit。
+     */
+    val weightUnit: String? = null,
     val notes: String? = null,
     val status: String = "PENDING",
     val mediaType: String = "NONE",

@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -69,12 +70,14 @@ import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.core.designsystem.share.WorkoutShareCard
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
 import com.fitnesspro.core.domain.repository.WorkoutRepository
+import com.fitnesspro.core.model.CalorieEstimationMode
 import com.fitnesspro.core.model.EstimationLevel
 import com.fitnesspro.core.model.PrHit
 import com.fitnesspro.core.model.PrType
 import com.fitnesspro.core.model.SessionStatus
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.model.UserSettings
+import com.fitnesspro.core.model.UnitConversion
 import com.fitnesspro.core.model.WeightUnit
 import com.fitnesspro.core.model.WorkoutSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -508,17 +511,18 @@ fun WorkoutSummaryScreen(
             item(key = "metrics") {
                 SoftCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
                     Column {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                        // 5 个指标挤一行放不下（360dp 屏一行只有 ~296dp，光是数字就要 300dp+），
+                        // 换行成 3 + 2 两行：每格用 weight 平分宽度，数字最多换行、不会消失
+                        Row(Modifier.fillMaxWidth()) {
                             SummaryMetric(
                                 stringResource(R.string.summary_duration),
                                 formatDuration(summary.durationSeconds),
+                                Modifier.weight(1f),
                             )
                             SummaryMetric(
                                 stringResource(R.string.summary_volume),
                                 formatVolume(summary.totalVolumeKg),
+                                Modifier.weight(1f),
                             )
                             SummaryMetric(
                                 stringResource(R.string.summary_calories),
@@ -526,16 +530,35 @@ fun WorkoutSummaryScreen(
                                     R.string.summary_calories_value,
                                     (summary.estimatedCalories ?: 0.0).toInt(),
                                 ),
+                                Modifier.weight(1f),
                             )
+                        }
+                        Spacer(Modifier.height(FitnessTheme.spacing.s))
+                        Row(Modifier.fillMaxWidth()) {
                             SummaryMetric(
                                 stringResource(R.string.summary_sets),
                                 summary.totalSets.toString(),
+                                Modifier.weight(1f),
                             )
                             SummaryMetric(
                                 stringResource(R.string.summary_reps),
                                 summary.totalReps.toString(),
+                                Modifier.weight(1f),
                             )
                         }
+                        Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                        // 口径标注：同样 300 kcal，做功口径和整场口径代表完全不同的含义
+                        Text(
+                            stringResource(
+                                if (summary.calorieMode == CalorieEstimationMode.SESSION) {
+                                    R.string.summary_calorie_mode_session
+                                } else {
+                                    R.string.summary_calorie_mode_work
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         // 估算精度提示：让用户知道消耗数字的可信度，并引导完善身体资料
                         summary.estimationLevel?.let { level ->
                             Spacer(Modifier.height(FitnessTheme.spacing.xs))
@@ -593,7 +616,7 @@ fun WorkoutSummaryScreen(
             }
 
             items(summary.prs, key = { "${it.exerciseName}-${it.prType}" }) { hit ->
-                PrRow(hit)
+                PrRow(hit, state.weightUnit)
             }
 
             item(key = "rpe") {
@@ -731,19 +754,33 @@ private fun CompareCard(currentVolumeKg: Double, previousVolumeKg: Double?) {
 private const val VOLUME_EPSILON = 0.5
 
 @Composable
-private fun SummaryMetric(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun SummaryMetric(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    // 必须给格子分配宽度：内容宽度加起来超过卡片时，Row 会把末尾的格子测成 0 宽，
+    // 数字直接消失（"消耗"就是这么不见的），而不是换行
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
-        Text(value, style = numericTextStyle(NumericSize.Medium))
+        Text(
+            value,
+            style = numericTextStyle(NumericSize.Medium),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
 @Composable
-private fun PrRow(hit: PrHit) {
+private fun PrRow(hit: PrHit, unit: WeightUnit) {
     SoftCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -780,13 +817,13 @@ private fun PrRow(hit: PrHit) {
                 Text(
                     when (hit.prType) {
                         PrType.MAX_REPS -> "${hit.value.toInt()} 次"
-                        else -> formatWeightCompact(hit.value)
+                        else -> UnitConversion.formatWeightFromKg(hit.value, unit)
                     },
                     style = numericTextStyle(NumericSize.Medium),
                 )
                 hit.previousValue?.let { previous ->
                     Text(
-                        "上次 ${formatWeightCompact(previous)}",
+                        "上次 ${UnitConversion.formatWeightFromKg(previous, unit)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

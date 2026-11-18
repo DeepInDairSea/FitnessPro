@@ -2,15 +2,21 @@ package com.fitnesspro.feature.exercises
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fitnesspro.core.domain.repository.ExerciseBestRecord
 import com.fitnesspro.core.domain.repository.ExerciseRepository
+import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.Exercise
 import com.fitnesspro.core.model.ExerciseFilter
 import com.fitnesspro.core.model.ExerciseTaxonomy
 import com.fitnesspro.core.model.MajorGroup
+import com.fitnesspro.core.model.MuscleGroup
+import com.fitnesspro.core.model.WeightUnit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -25,12 +31,20 @@ data class ExerciseLibraryUiState(
     val majorGroup: MajorGroup? = null,
     /** 选中的细分肌群（第二层，须属于 majorGroup） */
     val subGroup: String? = null,
+    /** 「有氧」快捷筛选：只看距离+时长类动作（跑步/散步/骑行等） */
+    val cardioOnly: Boolean = false,
     val exercises: List<Exercise> = emptyList(),
+    /** 各动作的历史最佳记录（key = 动作定义 id）：力量看重量、跑步看距离 */
+    val bestRecords: Map<Long, ExerciseBestRecord> = emptyMap(),
+    /** 最佳记录要按用户单位显示，不能写死 kg */
+    val weightUnit: WeightUnit = WeightUnit.KG,
 )
 
 @HiltViewModel
 class ExerciseLibraryViewModel @Inject constructor(
     private val exerciseRepository: ExerciseRepository,
+    private val workoutRepository: WorkoutRepository,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
 
     /** 查询条件的单一来源。Tab / 搜索 / 分类筛选都只是往这里写字段。 */
@@ -39,6 +53,7 @@ class ExerciseLibraryViewModel @Inject constructor(
         val text: String = "",
         val majorGroup: MajorGroup? = null,
         val subGroup: String? = null,
+        val cardioOnly: Boolean = false,
     )
 
     private val query = MutableStateFlow(Query())
@@ -53,14 +68,21 @@ class ExerciseLibraryViewModel @Inject constructor(
             } else {
                 exerciseRepository.observeFiltered(filter)
             }
-            source.map { list ->
+            combine(
+                source,
+                workoutRepository.observeBestRecordsByExercise(),
+                settings.settings,
+            ) { list, best, userSettings ->
                 ExerciseLibraryUiState(
                     isLoading = false,
                     tab = q.tab,
                     query = q.text,
                     majorGroup = q.majorGroup,
                     subGroup = q.subGroup,
+                    cardioOnly = q.cardioOnly,
                     exercises = list,
+                    bestRecords = best,
+                    weightUnit = userSettings.weightUnit,
                 )
             }
         }
@@ -74,9 +96,22 @@ class ExerciseLibraryViewModel @Inject constructor(
         query = text,
         majorGroup = majorGroup,
         subGroup = subGroup,
+        // 「有氧」筛选按 primaryMuscle = CARDIO 精确命中 9 个内置有氧动作。
+        // 不能再按 type 筛：跳绳是「次数 × 时长」、划船机/游泳是「仅时长」，
+        // 而 TIME 里还有平板支撑、卷腹这类核心动作，按 type 会把它们混进有氧。
+        muscle = if (cardioOnly) MuscleGroup.CARDIO else null,
         favoritesOnly = tab == ExerciseTab.FAVORITES,
         customOnly = tab == ExerciseTab.CUSTOM,
     )
+
+    /** 有氧与肌群筛选互斥：同时生效只会筛出空列表，对用户就是「点了没反应」 */
+    fun onCardioOnlyChange(enabled: Boolean) {
+        query.value = query.value.copy(
+            cardioOnly = enabled,
+            majorGroup = if (enabled) null else query.value.majorGroup,
+            subGroup = if (enabled) null else query.value.subGroup,
+        )
+    }
 
     fun selectTab(tab: ExerciseTab) {
         query.value = query.value.copy(tab = tab)
@@ -95,7 +130,11 @@ class ExerciseLibraryViewModel @Inject constructor(
         if (current.majorGroup == major) {
             query.value = current.copy(majorGroup = null, subGroup = null)
         } else {
-            query.value = current.copy(majorGroup = major, subGroup = null)
+            query.value = current.copy(
+                majorGroup = major,
+                subGroup = null,
+                cardioOnly = false,
+            )
         }
     }
 
@@ -107,6 +146,11 @@ class ExerciseLibraryViewModel @Inject constructor(
         viewModelScope.launch {
             exerciseRepository.setFavorite(exercise.id, !exercise.isFavorite)
         }
+    }
+
+    /** 自定义排序：上移/下移一位 */
+    fun moveExercise(id: Long, delta: Int) {
+        viewModelScope.launch { exerciseRepository.moveExercise(id, delta) }
     }
 
     /** 删除 = 移入回收站（30 天可恢复），与计划/历史删除语义一致 */

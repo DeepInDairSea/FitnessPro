@@ -179,6 +179,7 @@ class PlanRepositoryImpl @Inject constructor(
                         typeSnapshot = item.exercise.type.name,
                         orderIndex = item.orderIndex,
                         supersetTag = item.supersetTag,
+                        role = item.role.name,
                         targetSets = item.targetSets,
                         targetReps = item.sets.firstOrNull()?.targetReps,
                         targetWeight = item.sets.firstOrNull { it.targetWeightKg != null }?.targetWeightKg,

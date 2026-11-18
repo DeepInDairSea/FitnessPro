@@ -63,6 +63,8 @@ import com.fitnesspro.core.designsystem.theme.ExerciseColorPalette
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.colorKeyOf
 import com.fitnesspro.core.designsystem.theme.muscleColor
+import com.fitnesspro.core.common.navigation.NavResultBus
+import com.fitnesspro.core.common.navigation.NavResults
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.model.Equipment
 import com.fitnesspro.core.model.result.DomainError
@@ -144,10 +146,18 @@ class ExerciseEditViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val exerciseRepository: ExerciseRepository,
     private val mediaRegistrar: MediaRegistrar,
+    private val navResultBus: NavResultBus,
 ) : ViewModel() {
 
     /** -1 表示新建；>0 表示编辑既有动作 */
     private val exerciseId: Long = savedStateHandle.get<Long>("exerciseId") ?: -1L
+
+    /**
+     * 是否来自「训练中 → 动作选择器 → 新建动作」。
+     * 只有这条路径才把新动作 id 投递给训练页自动加入本次训练；
+     * 从动作库新建时投递会被后台未结束的训练误收。
+     */
+    private val forWorkoutPick: Boolean = savedStateHandle.get<Boolean>("forWorkout") ?: false
 
     /** 编辑模式下用于保留界面上没有暴露的字段（媒体、收藏、别名等） */
     private var loaded: Exercise? = null
@@ -286,6 +296,7 @@ class ExerciseEditViewModel @Inject constructor(
 
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
 
+        var createdId: Long? = null
         val outcome = if (exerciseId > 0L) {
             val base = loaded
             if (base == null) {
@@ -330,6 +341,7 @@ class ExerciseEditViewModel @Inject constructor(
             )
             // 新建接口没有 media 入参，创建成功后再补一次关联（省得改接口签名）
             val newId = created.getOrNull()
+            createdId = newId
             if (newId != null && state.media != null) {
                 exerciseRepository.setExerciseMedia(newId, state.media)
             }
@@ -349,6 +361,10 @@ class ExerciseEditViewModel @Inject constructor(
                     nameError = null,
                     savedToken = it.savedToken + 1,
                 )
+            }
+            // 训练中新建的动作：立刻回传给训练页加入本次训练，用户不用再回列表里找一遍
+            if (forWorkoutPick && createdId != null) {
+                navResultBus.publish(NavResults.CREATED_EXERCISE_ID, createdId!!)
             }
             true
         } else {

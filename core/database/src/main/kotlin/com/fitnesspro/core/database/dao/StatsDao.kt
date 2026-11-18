@@ -87,7 +87,7 @@ interface StatsDao {
                          )) * IFNULL(ws.reps, 0)
                     WHEN e.type = 'WEIGHT_TIME' THEN IFNULL(ws.weightKg, 0) * IFNULL(ws.durationSeconds, 0) / 60.0
                     WHEN e.type = 'WEIGHT_DISTANCE_TIME' THEN IFNULL(ws.weightKg, 0) * IFNULL(ws.distanceMeters, 0)
-                    WHEN e.type IN ('TIME', 'DISTANCE_TIME') THEN 0
+                    WHEN e.type IN ('TIME', 'DISTANCE_TIME', 'REPS_TIME') THEN 0
                     ELSE IFNULL(ws.weightKg, 0) * IFNULL(ws.reps, 0)
                 END
             ) AS volumeKg,

@@ -14,7 +14,6 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.fitnesspro.core.designsystem.formatDuration
 import com.fitnesspro.core.designsystem.formatVolume
-import com.fitnesspro.core.designsystem.formatWeightCompact
 import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.model.UnitConversion
 import com.fitnesspro.core.model.WeightUnit
@@ -30,6 +29,9 @@ import java.time.ZoneId
 // ---------------------------------------------------------------------------
 
 object WorkoutShareCard {
+
+    /** 总览第二行相对第一行的下移量（标签基线之差） */
+    private const val TOTALS_ROW_GAP = 170f
 
     private val INK = Color.parseColor("#1B1A1F")
     private val MUTED = Color.parseColor("#6B6975")
@@ -55,16 +57,24 @@ object WorkoutShareCard {
         val weekday = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[date.dayOfWeek.value - 1]
         val dateText = "${date.year}年${date.monthValue}月${date.dayOfMonth}日 · $weekday"
 
-        // 高度按内容自适应：头部 + 总览 + 逐动作 + PR + 底部余量
+        // 高度按内容自适应：头部 + 总览（两行）+ 逐动作 + PR + 底部余量
         val exerciseRows = summary.exercises.take(14)
         val headerHeight = 300f
-        val totalsHeight = 220f
+        // 计划名 / 总览在头部之下的固定偏移，抽成常量让"计算高度"和"实际绘制"用同一套数字
+        val planTitleOffset = 90f
+        val totalsOffset = 56f
+        // 总览拆成两行（3 + 2）：5 个数字挤一行时，1080px 宽也放不下，"1:05:23"、"12.5k kg"、
+        // "320 kcal" 会互相压字。第二行比第一行低 TOTALS_ROW_GAP
+        val totalsHeight = 360f
         val rowsHeight = exerciseRows.size * 110f + (if (summary.exercises.size > 14) 90f else 0f)
+        val rowsTitleHeight = if (exerciseRows.isEmpty()) 0f else 40f
         val prHeight = if (summary.prs.isEmpty()) 0f else 30f + 52f + summary.prs.take(4).size * 64f
         val bottomPadding = 90f
-        val height = (headerHeight + totalsHeight + rowsHeight + prHeight + bottomPadding)
-            .toInt()
-            .coerceAtLeast(1080)
+        // 之前这里少算了"计划名 → 总览"和"训练内容"标题的偏移，动作一多最后一行就被裁出画布，
+        // 页脚还会压到正文上；高度必须和下面的绘制流程逐段对齐
+        val contentBottom = headerHeight + planTitleOffset + totalsOffset + totalsHeight +
+            rowsTitleHeight + rowsHeight + prHeight
+        val height = (contentBottom + bottomPadding).toInt().coerceAtLeast(1080)
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -82,28 +92,39 @@ object WorkoutShareCard {
         canvas.drawText("Fitness Pro · 离线训练记录", left, 262f, metaPaint)
 
         // 计划名 + 总览
-        var y = headerHeight + 90f
+        var y = headerHeight + planTitleOffset
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = INK; textSize = 58f; isFakeBoldText = true
         }
         canvas.drawText(titlePaint.fitText(summary.planName, width - left * 2), left, y, titlePaint)
-        y += 56f
-        val totals = listOf(
+        y += totalsOffset
+        val primaryTotals = listOf(
             "时长" to formatDuration(summary.durationSeconds),
             "容量" to formatVolume(summary.totalVolumeKg),
+            "消耗" to "${(summary.estimatedCalories ?: 0.0).toInt()} kcal",
+        )
+        val secondaryTotals = listOf(
             "组数" to "${summary.totalSets}",
             "次数" to "${summary.totalReps}",
         )
-        val columnWidth = (width - left * 2) / totals.size
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MUTED; textSize = 28f }
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ACCENT; textSize = 52f; isFakeBoldText = true
         }
-        totals.forEachIndexed { i, (label, value) ->
-            val x = left + i * columnWidth
-            canvas.drawText(label, x, y, labelPaint)
-            canvas.drawText(value, x, y + 64f, valuePaint)
+        // 数值按列宽裁字：宁可省略也不能压到右边一列上（数字互相压住比截断更难读）
+        fun drawTotalsRow(items: List<Pair<String, String>>, baseline: Float) {
+            val columnWidth = (width - left * 2) / items.size
+            items.forEachIndexed { i, (label, value) ->
+                val x = left + i * columnWidth
+                canvas.drawText(label, x, baseline, labelPaint)
+                canvas.drawText(
+                    valuePaint.fitText(value, columnWidth - 16f),
+                    x, baseline + 64f, valuePaint,
+                )
+            }
         }
+        drawTotalsRow(primaryTotals, y)
+        drawTotalsRow(secondaryTotals, y + TOTALS_ROW_GAP)
         y += totalsHeight
 
         // 逐动作：练了什么、几组、多少容量、最好成绩
@@ -127,7 +148,7 @@ object WorkoutShareCard {
                 val bestDistance = row.distanceMeters
                 val best = when {
                     bestWeight != null && row.bestReps != null ->
-                        "最好 ${formatWeightCompact(UnitConversion.fromKg(bestWeight, weightUnit))}kg × ${row.bestReps}"
+                        "最好 ${UnitConversion.formatWeightFromKg(bestWeight, weightUnit)} × ${row.bestReps}"
                     bestDistance != null -> "最好 ${(bestDistance / 1000).toInt()} km"
                     else -> ""
                 }
@@ -156,7 +177,7 @@ object WorkoutShareCard {
             summary.prs.take(4).forEach { pr ->
                 val prValue = when (pr.prType) {
                     com.fitnesspro.core.model.PrType.MAX_REPS -> "${pr.value.toInt()} 次"
-                    else -> "${formatWeightCompact(pr.value)} kg"
+                    else -> UnitConversion.formatWeightFromKg(pr.value, weightUnit)
                 }
                 val prTypeName = context.getString(pr.prType.labelRes())
                 canvas.drawText(

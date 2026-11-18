@@ -5,16 +5,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.fitnesspro.core.common.text.UiText
 import com.fitnesspro.core.designsystem.R
+import com.fitnesspro.core.model.CardioActivity
+import com.fitnesspro.core.model.CardioMeasurement
 import com.fitnesspro.core.model.DataSource
 import com.fitnesspro.core.model.Equipment
+import com.fitnesspro.core.model.ExerciseRole
 import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.MajorGroup
 import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.PrType
 import com.fitnesspro.core.model.SetType
+import com.fitnesspro.core.model.UnitConversion
 import com.fitnesspro.core.model.WeightUnit
 import com.fitnesspro.core.model.DistanceUnit
 import com.fitnesspro.core.model.time.TimeProvider
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 /**
  * 枚举 → 字符串资源 的集中映射。
@@ -29,7 +35,34 @@ fun ExerciseType.labelRes(): Int = when (this) {
     ExerciseType.WEIGHT_TIME -> R.string.exercise_type_weight_time
     ExerciseType.TIME -> R.string.exercise_type_time
     ExerciseType.DISTANCE_TIME -> R.string.exercise_type_distance_time
+    ExerciseType.REPS_TIME -> R.string.exercise_type_reps_time
     ExerciseType.WEIGHT_DISTANCE_TIME -> R.string.exercise_type_weight_distance_time
+}
+
+@StringRes
+fun CardioActivity.labelRes(): Int = when (this) {
+    CardioActivity.OUTDOOR_RUN -> R.string.cardio_outdoor_run
+    CardioActivity.TREADMILL -> R.string.cardio_treadmill
+    CardioActivity.WALKING -> R.string.cardio_walking
+    CardioActivity.HIKING -> R.string.cardio_hiking
+    CardioActivity.CYCLING -> R.string.cardio_cycling
+    CardioActivity.ELLIPTICAL -> R.string.cardio_elliptical
+    CardioActivity.ROWING -> R.string.cardio_rowing
+    CardioActivity.JUMP_ROPE -> R.string.cardio_jump_rope
+    CardioActivity.SWIMMING -> R.string.cardio_swimming
+}
+
+/**
+ * 有氧计量维度的中文说明。
+ *
+ * 计划里填处方前要先知道这一格填什么：跳绳填跳数、跑步填时长，
+ * 否则用户会把「30 分钟」填成「30 次」。
+ */
+@StringRes
+fun CardioMeasurement.hintRes(): Int = when (this) {
+    CardioMeasurement.DISTANCE -> R.string.cardio_measure_distance
+    CardioMeasurement.REPS -> R.string.cardio_measure_reps
+    CardioMeasurement.TIME -> R.string.cardio_measure_time
 }
 
 @StringRes
@@ -92,6 +125,21 @@ fun SetType.labelRes(): Int = when (this) {
 }
 
 @StringRes
+fun ExerciseRole.labelRes(): Int = when (this) {
+    ExerciseRole.MAIN -> R.string.exercise_role_main
+    ExerciseRole.REVIEW -> R.string.exercise_role_review
+    ExerciseRole.ACCESSORY -> R.string.exercise_role_accessory
+}
+
+/** 角色的一句话解释：编辑计划时告诉用户"主攻"到底要怎么练，而不只是一个标签 */
+@StringRes
+fun ExerciseRole.hintRes(): Int = when (this) {
+    ExerciseRole.MAIN -> R.string.exercise_role_main_hint
+    ExerciseRole.REVIEW -> R.string.exercise_role_review_hint
+    ExerciseRole.ACCESSORY -> R.string.exercise_role_accessory_hint
+}
+
+@StringRes
 fun PrType.labelRes(): Int = when (this) {
     PrType.MAX_WEIGHT -> R.string.pr_max_weight
     PrType.MAX_REPS -> R.string.pr_max_reps
@@ -126,16 +174,28 @@ fun UiText?.asStringOrNull(): String? = this?.asString()
 // ---------------------------------------------------------------------------
 
 /**
- * 重量显示：整数不带小数点（60 而不是 60.0）。
- * 训练场景下"60.0 kg"显得啰嗦，用户心里想的就是 60。
+ * 重量显示：整数不带小数点（60 而不是 60.0）；换算到 lb 时固定两位小数。
+ * 具体规则收敛在 `UnitConversion`，UI 层与通知文案共用同一套口径。
  */
-fun formatWeight(value: Double, unit: WeightUnit): String {
-    val number = if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
-    return "$number ${if (unit == WeightUnit.KG) "kg" else "lb"}"
-}
+fun formatWeight(value: Double, unit: WeightUnit): String =
+    "${UnitConversion.formatDisplayNumber(value, unit)} ${UnitConversion.symbol(unit)}"
 
-fun formatWeightCompact(value: Double): String =
-    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
+fun formatWeightCompact(value: Double): String = UnitConversion.compact(value)
+
+/** 单位符号：kg / lb。用于把写死 "kg" 的旧文案改成按当前单位渲染 */
+fun weightUnitSymbol(unit: WeightUnit): String = UnitConversion.symbol(unit)
+
+/** 已经是目标单位下的数值 → 数字部分（lb 两位小数） */
+fun formatWeightNumber(valueInUnit: Double, unit: WeightUnit): String =
+    UnitConversion.formatDisplayNumber(valueInUnit, unit)
+
+/** 内部 kg 值 → 目标单位下的数字部分（50kg 在 lb 下是 "110.23"） */
+fun formatWeightNumberFromKg(weightKg: Double, unit: WeightUnit): String =
+    UnitConversion.formatFromKg(weightKg, unit)
+
+/** 内部 kg 值 → "110.23 lb" / "50 kg" */
+fun formatWeightFromKg(weightKg: Double, unit: WeightUnit): String =
+    UnitConversion.formatWeightFromKg(weightKg, unit)
 
 /** 时长：mm:ss，超过一小时显示 h:mm:ss */
 fun formatDuration(seconds: Int): String {
@@ -193,6 +253,26 @@ fun formatRelativeDay(
 
 fun formatDaysAgo(epochDay: Long, todayEpochDay: Long, time: TimeProvider): String =
     formatRelativeDay(epochDay, todayEpochDay).ifEmpty { "" }
+
+/** 图表横轴日期格式：月/日。同一年内的趋势只需要这两个信息，写年份会把标签拉长到互相重叠 */
+private val AXIS_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("M/d")
+
+/**
+ * 趋势图 X 轴标签：把 epochDay 序列压成最多 3 个「M/d」（首 / 中 / 末），
+ * 直接喂给 [com.fitnesspro.core.designsystem.component.TrendLineChart] 的 `axisLabels`。
+ *
+ * 抽样在这里做而不是交给图表：图表宽度通常只有几百 dp，多于 3 个标签必然叠在一起，
+ * 而且调用方本来就持有完整日期序列，可以只格式化需要画的那几个。
+ */
+fun axisDateLabels(epochDays: List<Long>): List<String> {
+    if (epochDays.isEmpty()) return emptyList()
+    val picked = if (epochDays.size > 3) {
+        listOf(epochDays.first(), epochDays[epochDays.size / 2], epochDays.last())
+    } else {
+        epochDays
+    }
+    return picked.map { AXIS_DATE_FORMATTER.format(LocalDate.ofEpochDay(it)) }
+}
 
 /** 数据来源标签 */
 fun DataSource.label(): String = when (this) {

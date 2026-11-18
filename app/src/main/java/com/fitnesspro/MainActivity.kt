@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -21,10 +22,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnesspro.core.designsystem.theme.FitnessProTheme
 import com.fitnesspro.core.designsystem.theme.customThemeFrom
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.ThemeMode
 import com.fitnesspro.core.model.ThemePreset
+import com.fitnesspro.feature.workout.timer.RestTimerActions
 import com.fitnesspro.navigation.FitnessProNavHost
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 
@@ -32,6 +37,21 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var settings: SettingsRepository
+    @Inject lateinit var workoutRepository: WorkoutRepository
+
+    /**
+     * 从休息/响铃通知点进来时要直接打开的训练会话。
+     *
+     * 为 null 表示"正常启动"（走首页）。这个值要等仓库查出进行中的会话才能确定，
+     * 所以是 state 而不是构造参数。
+     */
+    private var startWorkoutSessionId by mutableStateOf<Long?>(null)
+
+    /** 本次冷启动是不是"从通知点进来" */
+    private var fromNotification by mutableStateOf(false)
+
+    /** 通知场景下是否已查到进行中的会话（查完才放行界面，避免闪一下首页） */
+    private var notificationSessionResolved by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // splash 与 Bento 画布同渐变，保持到首帧 ready 再移除（跳过退出动画）
@@ -42,6 +62,20 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        // 从状态栏的休息/响铃通知点进来：用户意图是"接着练"，
+        // 直接落到训练页，而不是回首页再弹"继续/丢弃未完成训练"的对话框。
+        fromNotification = intent?.getBooleanExtra(RestTimerActions.EXTRA_OPEN_WORKOUT, false) == true
+        if (fromNotification) {
+            lifecycleScope.launch {
+                try {
+                    startWorkoutSessionId =
+                        workoutRepository.observeActiveSessions().first().firstOrNull()?.id
+                } finally {
+                    notificationSessionResolved = true
+                }
+            }
+        }
 
         setContent {
             // 品牌页先于主题内容：与系统启动画面（同色底+logo）无缝衔接，短暂停留后进主界面
@@ -54,7 +88,9 @@ class MainActivity : ComponentActivity() {
             // 首帧（品牌页）绘制完成后释放系统启动画面：必须放在 return@setContent 之前，
             // 否则显示品牌页期间不会组合，系统画面会一直盖住品牌页直到主界面出现
             LaunchedEffect(Unit) { contentDrawn = true }
-            if (showSplash) {
+            // 通知冷启动时先别进主界面：会话 id 要查库，等查到了再一次性落到训练页，
+            // 否则会先闪一下首页再跳走，反而更像"应用重启了"
+            if (showSplash || (fromNotification && !notificationSessionResolved)) {
                 SplashScreen(versionName = versionName, onFinished = { showSplash = false })
                 return@setContent
             }
@@ -97,6 +133,7 @@ class MainActivity : ComponentActivity() {
                     // 设置未加载完（null）时不引导，避免误判
                     FitnessProNavHost(
                         showOnboarding = userSettings?.onboardingCompleted == false,
+                        startWorkoutSessionId = startWorkoutSessionId,
                     )
                 }
             }

@@ -253,6 +253,54 @@ private val MIGRATION_12_13 = object : Migration(12, 13) {
     }
 }
 
+/**
+ * v13 → v14：动作库自定义排序。
+ * 0 表示"从未手动排序"，查询时回落到 usageCount/name；手动排序后写入 10/20/30…
+ * 这样既不需要给存量 500+ 动作回填，也不会改变老用户的默认顺序。
+ */
+private val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE exercise_definition ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+/** v14 → v15：记录本次训练使用的卡路里口径，总结页据此标注，不受事后切换设置影响 */
+private val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE workout_session ADD COLUMN calorieMode TEXT DEFAULT NULL")
+    }
+}
+
+/**
+ * v15 → v16：计划动作的角色（主攻 / 复习 / 顺带）。
+ *
+ * 两处都要加：
+ *  - `plan_exercise.role`：编辑计划时设置的角色；
+ *  - `workout_exercise.roleSnapshot`：开始训练时的快照，训练页按它分区。
+ * 存量数据一律 DEFAULT 'MAIN'（老计划本来就是平铺的主攻动作），无需回填。
+ */
+private val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE plan_exercise ADD COLUMN role TEXT NOT NULL DEFAULT 'MAIN'")
+        db.execSQL("ALTER TABLE workout_exercise ADD COLUMN roleSnapshot TEXT NOT NULL DEFAULT 'MAIN'")
+    }
+}
+
+/**
+ * v16 → v17：本次训练里每个动作可单独指定重量单位（kg / lb）。
+ *
+ * 存量行全部 NULL = 继续跟随全局设置，因此**不需要回填、不改动任何历史成绩**；
+ * `workout_set.weightKg` 依旧是内部 kg 真值，只有展示层按这个新列换算。
+ * 与 v1_2 / v2_3 等一致：可空列用 ALTER TABLE，禁止 destructive migration。
+ */
+private val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // 不写 DEFAULT：与 Room 导出的 17.json（weightUnit TEXT、无 defaultValue）逐字一致，
+        // 避免 schema 校验时 dflt_value 对不上导致升级后开库即崩
+        db.execSQL("ALTER TABLE workout_exercise ADD COLUMN weightUnit TEXT")
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     // 迁移定义必须在 ALL_MIGRATIONS 之前（顶层属性按文件顺序初始化）
     MIGRATION_1_2,
@@ -267,4 +315,8 @@ val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_10_11,
     MIGRATION_11_12,
     MIGRATION_12_13,
+    MIGRATION_13_14,
+    MIGRATION_14_15,
+    MIGRATION_15_16,
+    MIGRATION_16_17,
 )

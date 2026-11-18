@@ -49,8 +49,10 @@ import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.core.designsystem.theme.muscleColor
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
+import com.fitnesspro.core.designsystem.axisDateLabels
 import com.fitnesspro.core.designsystem.component.TrendLineChart
 import com.fitnesspro.core.designsystem.formatWeightCompact
+import com.fitnesspro.core.designsystem.formatWeightFromKg
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +84,7 @@ import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.PersonalRecord
 import com.fitnesspro.core.model.PlanCard
 import com.fitnesspro.core.model.PrType
+import com.fitnesspro.core.model.WeightUnit
 import com.fitnesspro.core.model.time.TimeProvider
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
@@ -95,11 +98,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** 首页个人纪录展示的最新条数：完整列表在「数据 → 纪录榜」 */
+private const val RECENT_PR_LIMIT = 5
 
 data class HomeUiState(
     val isLoading: Boolean = true,
@@ -113,6 +118,8 @@ data class HomeUiState(
     val weekSessionCount: Int = 0,
     /** 近 7 天每日容量，首页迷你趋势图用；点击跳转数据页看详情 */
     val recentPoints: List<Float> = emptyList(),
+    /** 与 recentPoints 一一对应的日期，趋势图横轴标签用 */
+    val recentEpochDays: List<Long> = emptyList(),
     val isStarting: Boolean = false,
     /** 训练热力图：epochDay -> 当天训练次数（便当盒格） */
     val heatmap: Map<Long, Int> = emptyMap(),
@@ -122,10 +129,12 @@ data class HomeUiState(
     val completedToday: Map<Long, CompletedSessionSummary> = emptyMap(),
     /** 当天自由训练（空手开练）的完成聚合；与计划完成块同权展示 */
     val completedFreestyle: CompletedSessionSummary? = null,
-    /** 最近几条个人纪录（便当盒格） */
+    /** 最新几条个人纪录（便当盒格），按达成时间倒序 */
     val topPrs: List<PersonalRecord> = emptyList(),
     /** 肌群容量 Top（肌群 -> 容量 kg），便当盒格 */
     val muscleEntries: List<Pair<MuscleGroup, Float>> = emptyList(),
+    /** PR 重量按用户设置的单位显示，不能永远写 kg */
+    val weightUnit: WeightUnit = WeightUnit.KG,
     /** 顶栏头像与昵称（个人资料，设置页可改） */
     val nickname: String = "",
     val avatarUri: String? = null,
@@ -160,12 +169,25 @@ class HomeViewModel @Inject constructor(
         val sessionCount: Int = 0,
         /** 近 7 天每日容量（kg），首页迷你图表用 */
         val recentPoints: List<Float> = emptyList(),
+        /** 与 recentPoints 一一对应的 epochDay */
+        val recentEpochDays: List<Long> = emptyList(),
         val heatmap: Map<Long, Int> = emptyMap(),
-        val topPrs: List<PersonalRecord> = emptyList(),
         val muscleEntries: List<Pair<MuscleGroup, Float>> = emptyList(),
     )
 
     private val weekStats = MutableStateFlow(WeekStats())
+    /**
+     * 最新 N 条个人纪录。DAO 已按 achievedAt 倒序，直接 take 即可。
+     * 以前只在 init 里 `observeAll().first().take(4)` 取一次快照，
+     * 训练中新破的纪录不回首页就永远看不到；改成持续订阅后实时刷新。
+     */
+    private val recentPrs: StateFlow<List<PersonalRecord>> =
+        personalRecordRepository.observeAll()
+            .map { it.take(RECENT_PR_LIMIT) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** combine 最多 5 个上游，统计与 PR 先打包占一格 */
+    private val weekStatsAndPrs = combine(weekStats, recentPrs) { stats, prs -> stats to prs }
     private val starting = MutableStateFlow(false)
 
     /** 消息用资源 id：ViewModel 层不硬编码文案，可测试性更好 */
@@ -201,10 +223,10 @@ class HomeViewModel @Inject constructor(
     val uiState: StateFlow<HomeUiState> = combine(
         plansAndCompleted,
         workoutRepository.observeActiveSessions(),
-        weekStats,
+        weekStatsAndPrs,
         starting,
         messageAndUser,
-    ) { (plans, completed, freestyle), activeSessions, stats, isStarting, (msgRes, user) ->
+    ) { (plans, completed, freestyle), activeSessions, (stats, prs), isStarting, (msgRes, user) ->
         val today = LocalDate.ofEpochDay(time.todayEpochDay())
         HomeUiState(
             isLoading = false,
@@ -218,10 +240,12 @@ class HomeViewModel @Inject constructor(
             weekVolumeKg = stats.volumeKg,
             weekSessionCount = stats.sessionCount,
             recentPoints = stats.recentPoints,
+            recentEpochDays = stats.recentEpochDays,
             heatmap = stats.heatmap,
             todayEpochDay = time.todayEpochDay(),
-            topPrs = stats.topPrs,
+            topPrs = prs,
             muscleEntries = stats.muscleEntries,
+            weightUnit = user.weightUnit,
             isStarting = isStarting,
             completedToday = completed,
             completedFreestyle = freestyle,
@@ -289,10 +313,9 @@ class HomeViewModel @Inject constructor(
                         volumeKg = points.sumOf { it.volumeKg },
                         sessionCount = points.sumOf { it.sessionCount },
                         recentPoints = recent.map { it.volumeKg.toFloat() },
+                        recentEpochDays = recent.map { it.epochDay },
                         heatmap = statsRepository.calendarHeatmap()
                             .associate { it.epochDay to it.count },
-                        // 首页只展示最近 4 条：完整列表在数据页，避免首页变成数据仓库
-                        topPrs = personalRecordRepository.observeAll().first().take(4),
                         muscleEntries = statsRepository.muscleDistribution(sinceMs)
                             .take(4)
                             .map { it.muscle to it.volumeKg.toFloat() },
@@ -331,9 +354,11 @@ fun HomeScreen(
     onOpenPlans: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenExerciseLibrary: () -> Unit,
-    /** 迷你图表 → 数据页（统计详情） */
+    /** 迷你图表 / 肌群分布 → 数据页（统计详情） */
     onOpenStats: () -> Unit,
-    /** 训练日历：把计划绑定到具体日期 */
+    /** 个人纪录 → 纪录榜（PR 时间线） */
+    onOpenRecords: () -> Unit,
+    /** 训练排程：把计划绑定到具体日期 */
     onOpenSchedule: () -> Unit,
     onOpenSettings: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
@@ -419,6 +444,7 @@ fun HomeScreen(
                 onOpenHistory = onOpenHistory,
                 onOpenExerciseLibrary = onOpenExerciseLibrary,
                 onOpenStats = onOpenStats,
+                onOpenRecords = onOpenRecords,
                 onOpenSchedule = onOpenSchedule,
             )
             return@Scaffold
@@ -524,7 +550,99 @@ fun HomeScreen(
                             emptyText = stringResource(R.string.home_trend_empty),
                             valueFormatter = { formatWeightCompact(it.toDouble()) },
                             contentDescription = stringResource(R.string.home_recent_trend),
+                            axisLabels = axisDateLabels(state.recentEpochDays),
                         )
+                    }
+                }
+            }
+
+            // 经典布局同样要能看到肌群分布与个人纪录：以前这两块只在便当盒主题里，
+            // 换成经典主题就整块消失，用户会以为「个人记录模块没有展示」。
+            if (state.muscleEntries.isNotEmpty()) {
+                item(key = "muscle") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenStats),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                    ) {
+                        Column(Modifier.padding(FitnessTheme.spacing.m)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.home_muscle_distribution),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    stringResource(R.string.home_view_stats),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Spacer(Modifier.height(FitnessTheme.spacing.s))
+                            state.muscleEntries.forEach { (muscle, value) ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        stringResource(muscle.labelRes()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "${formatWeightCompact(value.toDouble())} kg",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "prs") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenRecords),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) {
+                    Column(Modifier.padding(FitnessTheme.spacing.m)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.home_pr_list),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                stringResource(R.string.home_view_records),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (state.topPrs.isEmpty()) {
+                            Spacer(Modifier.height(FitnessTheme.spacing.s))
+                            Text(
+                                stringResource(R.string.home_pr_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            state.topPrs.forEach { record ->
+                                PrDetailRow(record = record, weightUnit = state.weightUnit)
+                            }
+                        }
                     }
                 }
             }
@@ -588,6 +706,7 @@ private fun BentoHomeBody(
     onOpenHistory: () -> Unit,
     onOpenExerciseLibrary: () -> Unit,
     onOpenStats: () -> Unit,
+    onOpenRecords: () -> Unit,
     onOpenSchedule: () -> Unit,
 ) {
     val gap = FitnessTheme.layout.cardGap
@@ -678,6 +797,7 @@ private fun BentoHomeBody(
             ) {
                 BentoMuscleCard(
                     entries = state.muscleEntries,
+                    onClick = onOpenStats,
                     modifier = Modifier
                         .weight(1.55f)
                         .bentoAppear(index = 3),
@@ -688,6 +808,7 @@ private fun BentoHomeBody(
                     value = state.topPrs.size.toString(),
                     unit = stringResource(R.string.home_pr_unit),
                     accent = accents.getOrElse(2) { MaterialTheme.colorScheme.primary },
+                    onClick = onOpenRecords,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -699,8 +820,9 @@ private fun BentoHomeBody(
         item(key = "bento-prs") {
             BentoPrCard(
                 prs = state.topPrs,
+                weightUnit = state.weightUnit,
                 modifier = Modifier.bentoAppear(index = 5),
-                onClick = onOpenStats,
+                onClick = onOpenRecords,
             )
         }
 
@@ -847,6 +969,7 @@ private fun BentoWeeklyCard(
             emptyText = stringResource(R.string.home_trend_empty),
             valueFormatter = { formatWeightCompact(it.toDouble()) },
             contentDescription = stringResource(R.string.home_recent_trend),
+            axisLabels = axisDateLabels(state.recentEpochDays),
         )
     }
 }
@@ -857,6 +980,7 @@ private fun BentoWeeklyCard(
 @Composable
 private fun BentoMuscleCard(
     entries: List<Pair<MuscleGroup, Float>>,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val max = entries.maxOfOrNull { it.second }?.takeIf { it > 0f } ?: 1f
@@ -864,6 +988,14 @@ private fun BentoMuscleCard(
     BentoSectionCard(
         title = stringResource(R.string.home_muscle_distribution),
         modifier = modifier,
+        onClick = onClick,
+        trailing = {
+            Text(
+                stringResource(R.string.home_view_stats),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        },
     ) {
         if (entries.isEmpty()) {
             Text(
@@ -916,10 +1048,11 @@ private fun BentoMuscleCard(
     }
 }
 
-/** 个人纪录（便当盒长条格）：最近几条 PR，点击进数据页看完整列表 */
+/** 个人纪录（便当盒长条格）：最新 N 条 PR 明细，点击进纪录榜看完整时间线 */
 @Composable
 private fun BentoPrCard(
     prs: List<PersonalRecord>,
+    weightUnit: WeightUnit,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -929,7 +1062,7 @@ private fun BentoPrCard(
         onClick = onClick,
         trailing = {
             Text(
-                stringResource(R.string.home_view_stats),
+                stringResource(R.string.home_view_records),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -943,38 +1076,67 @@ private fun BentoPrCard(
             )
             return@BentoSectionCard
         }
-        prs.forEach { record ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = FitnessTheme.spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PrBadge(compact = true)
-                Spacer(Modifier.width(FitnessTheme.spacing.s))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        record.exerciseName.ifBlank { "—" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        stringResource(record.prType.labelRes()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    text = when (record.prType) {
-                        PrType.MAX_REPS -> "${record.value.toInt()} 次"
-                        else -> formatWeightCompact(record.value)
-                    },
-                    style = numericTextStyle(NumericSize.Small),
+        prs.forEachIndexed { index, record ->
+            if (index > 0) {
+                androidx.compose.material3.HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                 )
             }
+            PrDetailRow(record = record, weightUnit = weightUnit)
         }
     }
+}
+
+/** 一条 PR 明细：徽标 + 动作名 + 类型/日期/次数 + 带单位成绩（两种布局共用） */
+@Composable
+private fun PrDetailRow(record: PersonalRecord, weightUnit: WeightUnit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = FitnessTheme.spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PrBadge(compact = true)
+        Spacer(Modifier.width(FitnessTheme.spacing.s))
+        Column(Modifier.weight(1f)) {
+            Text(
+                record.exerciseName.ifBlank { "—" },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // 类型 + 达成日期 +（非最大次数类）当时做了几次
+            Text(
+                text = buildString {
+                    append(stringResource(record.prType.labelRes()))
+                    append(" · ")
+                    append(prDateLabel(record.achievedAt))
+                    record.reps
+                        ?.takeIf { it > 0 && record.prType != PrType.MAX_REPS }
+                        ?.let { append(" · ${it} 次") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(FitnessTheme.spacing.xs))
+        // 重量按用户当前单位换算并显示单位；次数类直接显示「N 次」
+        Text(
+            text = when (record.prType) {
+                PrType.MAX_REPS -> stringResource(R.string.home_pr_reps, record.value.toInt())
+                else -> formatWeightFromKg(record.value, weightUnit)
+            },
+            style = numericTextStyle(NumericSize.Small),
+        )
+    }
+}
+
+/** PR 达成日期：只要月日，首页格子放不下完整年份 */
+private fun prDateLabel(epochMs: Long): String {
+    val date = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+    return "${date.monthValue}月${date.dayOfMonth}日"
 }
 
 /** 便当盒计划卡：左侧一道粗色条做分类，右侧信息与主操作；当天已练完则展示"完成训练"详情块 */

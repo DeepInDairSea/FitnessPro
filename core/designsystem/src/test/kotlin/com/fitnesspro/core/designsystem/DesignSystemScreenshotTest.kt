@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
 import androidx.compose.ui.unit.dp
 import com.fitnesspro.core.designsystem.component.LabelChip
+import com.fitnesspro.core.designsystem.component.TrendLineChart
 import com.fitnesspro.core.designsystem.component.NumberStepperField
 import com.fitnesspro.core.designsystem.component.PrBadge
 import com.fitnesspro.core.designsystem.component.SetStatusDot
@@ -90,6 +91,21 @@ class DesignSystemScreenshotTest {
     @Test
     fun skeletonList() = snapshot("skeleton_list") {
         SkeletonList(itemCount = 3)
+    }
+
+    /**
+     * 趋势图带 X 轴日期：锁住"日期标签不压最下方网格线"这一版式。
+     * 文字用原生 canvas 绘制，纯 Compose 断言看不到它，只能靠像素基准回归。
+     */
+    @Test
+    fun trendChartWithAxisLabels() = snapshot("trend_chart_axis_labels") {
+        TrendLineChart(
+            // 纵向 3 位数：截图环境是 160dpi（1dp = 1px），文字按像素绘制，4 位数会顶到右边距，
+            // 那是测试密度造成的，不是组件缺陷
+            points = listOf(120f, 180f, 150f, 220f, 260f, 240f, 310f),
+            valueFormatter = { it.toInt().toString() },
+            axisLabels = axisDateLabels(listOf(20_690L, 20_692L, 20_694L, 20_696L)),
+        )
     }
 
     private fun snapshot(name: String, content: @Composable () -> Unit) {

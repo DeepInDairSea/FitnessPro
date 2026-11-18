@@ -97,4 +97,11 @@ object NavResults {
 
     /** Long：需要从编辑页带出的计划 id（新建计划成功后） */
     const val CREATED_PLAN_ID = "nav_result_created_plan_id"
+
+    /**
+     * Long：新建动作成功后带出的动作定义 id。
+     * 只有从「训练中选择动作 → 新建动作」进入时才会投递，
+     * 避免用户在动作库新建动作时被后台未结束的训练悄悄加进去。
+     */
+    const val CREATED_EXERCISE_ID = "nav_result_created_exercise_id"
 }

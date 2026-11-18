@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
@@ -27,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -166,6 +168,8 @@ class ExercisePickerViewModel @Inject constructor(
 fun ExercisePickerScreen(
     onExerciseSelected: (Exercise) -> Unit,
     onNavigateBack: () -> Unit,
+    /** 新建动作：训练中出现动作库里没有的动作时，不用中断训练跑去动作库 */
+    onCreateExercise: () -> Unit = {},
     viewModel: ExercisePickerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -180,6 +184,14 @@ fun ExercisePickerScreen(
                         Icon(
                             Icons.Filled.Close,
                             contentDescription = stringResource(DesignSystemR.string.common_close),
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onCreateExercise) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.exercises_picker_create),
                         )
                     }
                 },
@@ -306,6 +318,8 @@ internal fun ExerciseRow(
     trailing: @Composable (() -> Unit)? = null,
     /** 左缘身份色条：自定义主题色或肌群色，扫一眼就能认出部位 */
     stripeColor: Color? = null,
+    /** 历史最佳：力量看重量×次数，跑步看距离，没有记录时为 null */
+    bestText: String? = null,
 ) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
@@ -327,12 +341,24 @@ internal fun ExerciseRow(
             Text(exercise.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         supportingContent = {
-            Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
-                LabelChip(exercise.majorGroup.displayName)
-                LabelChip(stringResource(exercise.primaryMuscle.labelRes()))
-                LabelChip(stringResource(exercise.equipment.labelRes()))
-                if (exercise.isUnilateral) {
-                    LabelChip(stringResource(R.string.exercises_field_unilateral))
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                    LabelChip(exercise.majorGroup.displayName)
+                    LabelChip(stringResource(exercise.primaryMuscle.labelRes()))
+                    LabelChip(stringResource(exercise.equipment.labelRes()))
+                    if (exercise.isUnilateral) {
+                        LabelChip(stringResource(R.string.exercises_field_unilateral))
+                    }
+                }
+                if (bestText != null) {
+                    Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                    Text(
+                        bestText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FitnessTheme.colors.prHighlight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },

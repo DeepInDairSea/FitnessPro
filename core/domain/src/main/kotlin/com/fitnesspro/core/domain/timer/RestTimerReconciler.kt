@@ -37,18 +37,24 @@ object RestTimerReconciler {
      *  5. 剩余 > [maxRestMs] → [RestState.Idle]。这是**时钟异常兜底**：
      *     用户把系统时间往前调，会让 `endsAt - now` 变成一个巨大的数，
      *     如果照单全收，计时器就永久卡住了。宁可当作没在休息。
-     *  6. 否则 → [RestState.Running]，`plannedSeconds` 由剩余时间向上取整得出
-     *     （它只用于画进度圈，不参与正确性）。
+     *  6. 否则 → [RestState.Running]。
+     *
+     * `plannedSeconds` 是**本次休息的固定总时长**，只用于画进度条/通知里的总时长文案，
+     * 不参与正确性。它必须来自持久化字段 [plannedTotalSeconds]：本函数每秒都会被调用一次，
+     * 若按"当前剩余秒数"重算，进度条的分母会跟着分子一起缩，进度永远≈1 并来回抖动。
+     * 老数据没有持久化总时长时才退回用剩余时间兜底。
      *
      * @param nowEpochMs 当前时间（由 `TimeProvider` 提供，便于测试注入）
      * @param endsAtEpochMs 休息终点；null 表示未在休息
      * @param pausedRemainingMs 暂停时冻结的剩余毫秒；非 null 表示处于暂停态
+     * @param plannedTotalSeconds 本次休息的总秒数（持久化值）；null 表示老数据
      * @param maxRestMs 异常上限，默认 [MAX_REST_MS]
      */
     fun reconcile(
         nowEpochMs: Long,
         endsAtEpochMs: Long?,
         pausedRemainingMs: Long?,
+        plannedTotalSeconds: Int? = null,
         exerciseName: String = "",
         nextSetHint: String = "",
         maxRestMs: Long = MAX_REST_MS,
@@ -58,7 +64,8 @@ object RestTimerReconciler {
             if (pausedRemainingMs <= 0L) return RestState.Finished
             return RestState.Running(
                 endsAtEpochMs = nowEpochMs + pausedRemainingMs,
-                plannedSeconds = secondsCeil(pausedRemainingMs),
+                plannedSeconds = plannedTotalSeconds?.takeIf { it > 0 }
+                    ?: secondsCeil(pausedRemainingMs),
                 pausedRemainingMs = pausedRemainingMs,
                 exerciseName = exerciseName,
                 nextSetHint = nextSetHint,
@@ -77,7 +84,8 @@ object RestTimerReconciler {
             // 6. 正常计时中
             else -> RestState.Running(
                 endsAtEpochMs = endsAt,
-                plannedSeconds = secondsCeil(remaining),
+                plannedSeconds = plannedTotalSeconds?.takeIf { it > 0 }
+                    ?: secondsCeil(remaining),
                 exerciseName = exerciseName,
                 nextSetHint = nextSetHint,
             )

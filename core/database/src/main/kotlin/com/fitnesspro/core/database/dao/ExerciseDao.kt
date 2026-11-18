@@ -85,7 +85,7 @@ interface ExerciseDao {
           AND (:type IS NULL OR type = :type)
           AND (:favoritesOnly = 0 OR isFavorite = 1)
           AND (:customOnly = 0 OR isCustom = 1)
-        ORDER BY usageCount DESC, name ASC
+        ORDER BY sortOrder ASC, usageCount DESC, name ASC
         """
     )
     fun filter(
@@ -160,6 +160,20 @@ interface ExerciseDao {
 
     @Query("UPDATE exercise_definition SET isFavorite = :favorite, updatedAt = :now WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean, now: Long)
+
+    /** 动作库自定义排序：整表顺序由调用方一次性重排（步长 10） */
+    @Query("UPDATE exercise_definition SET sortOrder = :order WHERE id = :id")
+    suspend fun setSortOrder(id: Long, order: Int)
+
+    /** 排序重排的输入：与列表查询同一套排序规则 */
+    @Query(
+        """
+        SELECT * FROM exercise_definition
+        WHERE isArchived = 0 AND deletedAt IS NULL
+        ORDER BY sortOrder ASC, usageCount DESC, name ASC
+        """
+    )
+    suspend fun getAllActiveOrdered(): List<ExerciseDefinitionEntity>
 
     /** 名称查重（自定义动作创建时使用） */
     @Query("SELECT COUNT(*) FROM exercise_definition WHERE name = :name AND isArchived = 0 AND deletedAt IS NULL")

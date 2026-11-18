@@ -61,7 +61,8 @@ import com.fitnesspro.core.designsystem.component.LoadingState
 import com.fitnesspro.core.designsystem.component.PrBadge
 import com.fitnesspro.core.designsystem.formatDuration
 import com.fitnesspro.core.designsystem.formatVolume
-import com.fitnesspro.core.designsystem.formatWeightCompact
+import com.fitnesspro.core.designsystem.formatWeightFromKg
+import com.fitnesspro.core.designsystem.formatWeightNumberFromKg
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.core.designsystem.share.WorkoutShareCard
@@ -486,9 +487,7 @@ private fun SetEditDialog(
     onDismiss: () -> Unit,
     onConfirm: (weightDisplay: String, reps: String) -> Unit,
 ) {
-    val initialWeight = set.weightKg
-        ?.let { "%.1f".format(com.fitnesspro.core.model.UnitConversion.fromKg(it, unit)) }
-        ?: ""
+    val initialWeight = set.weightKg?.let { formatWeightNumberFromKg(it, unit) } ?: ""
     var weight by remember { mutableStateOf(initialWeight) }
     var reps by remember { mutableStateOf(if (set.totalReps > 0) "${set.totalReps}" else "") }
 
@@ -612,7 +611,10 @@ private fun SetDetailRow(
 
         // 目标（来自计划处方）
         Text(
-            set.targetReps?.let { "${formatWeightCompact(set.targetWeightKg ?: 0.0)}×$it" } ?: "—",
+            set.targetReps?.let {
+                val target = set.targetWeightKg?.let { kg -> formatWeightFromKg(kg, unit) } ?: "—"
+                "$target×$it"
+            } ?: "—",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.width(72.dp),
@@ -628,7 +630,7 @@ private fun SetDetailRow(
                 set.status != SetStatus.COMPLETED ->
                     stringResource(HistoryR.string.session_detail_set_pending)
                 else -> buildString {
-                    set.weightKg?.let { append(formatWeightCompact(com.fitnesspro.core.model.UnitConversion.fromKg(it, unit))) }
+                    set.weightKg?.let { append(formatWeightFromKg(it, unit)) }
                     if (set.totalReps > 0) append(" × ${set.totalReps}")
                     set.durationSeconds?.let { append(" ${it}s") }
                     set.distanceMeters?.let { append(" ${it.toInt()}m") }
