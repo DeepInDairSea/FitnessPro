@@ -77,6 +77,9 @@ object ExerciseTaxonomy {
             "胸大肌", "背阔肌", "肱三头肌", "三角肌", "股四头肌", "腘绳肌", "腓肠肌",
             "臀大肌", "髂腰肌", "脊柱", "颈部", "背部",
         ),
+        MajorGroup.CARDIO to listOf(
+            "全身", "下肢", "核心",
+        ),
     )
 
     /** 所有合法的 (major, sub) 组合 */
@@ -145,6 +148,7 @@ object ExerciseTaxonomy {
         MuscleGroup.BICEPS, MuscleGroup.TRICEPS, MuscleGroup.FOREARMS -> MajorGroup.ARMS
         MuscleGroup.NECK -> MajorGroup.NECK
         MuscleGroup.CORE -> MajorGroup.CORE
-        MuscleGroup.FULL_BODY, MuscleGroup.CARDIO, MuscleGroup.OTHER -> MajorGroup.FUNCTIONAL
+        MuscleGroup.FULL_BODY, MuscleGroup.OTHER -> MajorGroup.FUNCTIONAL
+        MuscleGroup.CARDIO -> MajorGroup.CARDIO
     }
 }

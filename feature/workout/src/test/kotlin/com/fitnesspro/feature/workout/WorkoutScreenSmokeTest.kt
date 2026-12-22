@@ -16,7 +16,6 @@ import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.SetStatus
 import com.fitnesspro.core.model.SetType
 import com.fitnesspro.core.model.UserSettings
-import com.fitnesspro.feature.workout.cardio.CardioTrackerState
 import com.fitnesspro.feature.workout.timer.RestAlarmRecovery
 import com.fitnesspro.feature.workout.timer.RestAlertController
 import com.fitnesspro.feature.workout.voice.WorkoutVoiceCoach
@@ -68,7 +67,6 @@ class WorkoutScreenSmokeTest {
             alertController = alertController,
             alarmRecovery = mockk<RestAlarmRecovery>(relaxed = true),
             voiceCoach = mockk<WorkoutVoiceCoach>(relaxed = true),
-            cardioState = CardioTrackerState(),
         )
 
         composeRule.setContent {
@@ -148,7 +146,6 @@ class WorkoutScreenSmokeTest {
             alertController = alertController,
             alarmRecovery = mockk<RestAlarmRecovery>(relaxed = true),
             voiceCoach = mockk<WorkoutVoiceCoach>(relaxed = true),
-            cardioState = CardioTrackerState(),
         )
     }
 }

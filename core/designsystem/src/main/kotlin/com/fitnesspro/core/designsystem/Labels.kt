@@ -40,19 +40,6 @@ fun ExerciseType.labelRes(): Int = when (this) {
     ExerciseType.WEIGHT_DISTANCE_TIME -> R.string.exercise_type_weight_distance_time
 }
 
-@StringRes
-fun CardioActivity.labelRes(): Int = when (this) {
-    CardioActivity.OUTDOOR_RUN -> R.string.cardio_outdoor_run
-    CardioActivity.TREADMILL -> R.string.cardio_treadmill
-    CardioActivity.WALKING -> R.string.cardio_walking
-    CardioActivity.HIKING -> R.string.cardio_hiking
-    CardioActivity.CYCLING -> R.string.cardio_cycling
-    CardioActivity.ELLIPTICAL -> R.string.cardio_elliptical
-    CardioActivity.ROWING -> R.string.cardio_rowing
-    CardioActivity.JUMP_ROPE -> R.string.cardio_jump_rope
-    CardioActivity.SWIMMING -> R.string.cardio_swimming
-}
-
 /**
  * 有氧计量维度的中文说明。
  *

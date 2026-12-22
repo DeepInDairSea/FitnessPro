@@ -1,8 +1,5 @@
 package com.fitnesspro.feature.workout.voice
 
-import com.fitnesspro.core.model.CardioActivity
-import com.fitnesspro.feature.workout.cardio.guessCardioActivity
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,29 +47,5 @@ class VoiceCueGateTest {
         // "a" 被挤出，允许再播；"c" 仍在窗口内
         assertTrue(gate.shouldSpeak("a", 4L))
         assertFalse(gate.shouldSpeak("c", 5L))
-    }
-}
-
-/** 有氧类型猜测与标定参数：决定默认用不用 GPS、速度上限多宽。 */
-class CardioActivityGuessTest {
-
-    @Test
-    fun `动作名能推断出默认有氧类型`() {
-        assertEquals(CardioActivity.CYCLING, guessCardioActivity("骑行"))
-        assertEquals(CardioActivity.WALKING, guessCardioActivity("散步 / 快走"))
-        assertEquals(CardioActivity.HIKING, guessCardioActivity("登山徒步"))
-        assertEquals(CardioActivity.TREADMILL, guessCardioActivity("跑步机"))
-        assertEquals(CardioActivity.SWIMMING, guessCardioActivity("游泳"))
-        assertEquals(CardioActivity.OUTDOOR_RUN, guessCardioActivity("户外跑步"))
-        assertEquals(CardioActivity.OUTDOOR_RUN, guessCardioActivity("卧推"))
-    }
-
-    @Test
-    fun `速度上限按运动类型区分 骑行比跑步宽`() {
-        assertTrue(CardioActivity.CYCLING.maxPlausibleSpeedMps > CardioActivity.WALKING.maxPlausibleSpeedMps)
-        assertTrue(CardioActivity.TREADMILL.usesStepFallback)
-        assertFalse(CardioActivity.CYCLING.usesStepFallback)
-        assertEquals(CardioActivity.HIKING, CardioActivity.fromKey("HIKING"))
-        assertEquals(null, CardioActivity.fromKey("NOT_A_SPORT"))
     }
 }

@@ -118,8 +118,6 @@ import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.LocalFitnessAccent
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.feature.workout.timer.RestAlarmRecovery
-import com.fitnesspro.feature.workout.cardio.CardioTrackerState
-import com.fitnesspro.feature.workout.cardio.resolveCardioActivity
 import com.fitnesspro.feature.workout.timer.RestAlertController
 import com.fitnesspro.feature.workout.voice.WorkoutVoiceCoach
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
@@ -129,7 +127,6 @@ import com.fitnesspro.core.domain.repository.StatsRepository
 import com.fitnesspro.core.domain.repository.ExerciseDaySet
 import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.model.ActiveExercise
-import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.Exercise
 import com.fitnesspro.core.model.ExerciseFilter
 import com.fitnesspro.core.model.ExerciseRole
@@ -223,7 +220,6 @@ class WorkoutViewModel @Inject constructor(
     private val alertController: RestAlertController,
     private val alarmRecovery: RestAlarmRecovery,
     private val voiceCoach: WorkoutVoiceCoach,
-    private val cardioState: CardioTrackerState,
 ) : ViewModel() {
 
     val sessionId: Long = savedStateHandle.get<Long>("sessionId") ?: 0L
@@ -254,6 +250,16 @@ class WorkoutViewModel @Inject constructor(
     val cardioExercisesState: StateFlow<List<Exercise>> = exerciseRepository
         .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * 「+ 有氧」把动作库里选中的有氧动作加进本次训练。
+     *
+     * 与普通「临时加动作」走完全相同的 [WorkoutSessionManager.addAdhocExercise] 路径：
+     * 有氧不再单开采集页，后续就是普通的「完成一组」——按动作类型填时长/距离/次数。
+     */
+    fun onAddCardioExercise(definitionId: Long) {
+        viewModelScope.launch { sessionManager.addAdhocExercise(sessionId, definitionId) }
+    }
 
     /** 动作详情里的两张历史柱状图数据：按天聚合，打开弹层时查一次 */
     private val detailTrend = MutableStateFlow<List<ExerciseTrendPoint>>(emptyList())
@@ -507,17 +513,6 @@ class WorkoutViewModel @Inject constructor(
         // 否则「卷腹 30 次」会被写成「30kg × 30 次」。
         val weight = weightInput.toDoubleOrNull()?.takeIf { type.usesWeight }
 
-        // 有氧采集正在进行且就是本动作时，实测值优先于手填：
-        // 用户可能忘了点「结束并填入」，直接按了「完成这组」，不能让这一组记成空。
-        // 快照来自 Application 级单例，服务是否还活着都不影响取到最后的校准值。
-        val liveCardio = cardioState.snapshot.value.takeIf {
-            type.usesDistance && it.isTracking &&
-                it.workoutExerciseId == exercise.id && it.distanceMeters > 0.0
-        }
-        val measuredDistance = liveCardio?.distanceMeters ?: distanceInput.toDoubleOrNull()
-        val measuredDuration = liveCardio?.elapsedMs?.let { (it / 1000L).toInt() }
-            ?: durationInput.toIntOrNull()
-
         viewModelScope.launch {
             when (val outcome = sessionManager.logSet(
                 LogSetInput(
@@ -530,8 +525,8 @@ class WorkoutViewModel @Inject constructor(
                     // 但状态里可能残留处方预填值（如有氧默认目标 1800），照单全收会
                     // 既污染统计，又把卡路里估算带偏（次数 × 单次时长被当成做功时长）。
                     reps = repsInput.toIntOrNull()?.takeIf { type.usesReps },
-                    durationSeconds = measuredDuration,
-                    distanceMeters = measuredDistance,
+                    durationSeconds = durationInput.toIntOrNull(),
+                    distanceMeters = distanceInput.toDoubleOrNull(),
                     leftReps = leftInput.toIntOrNull()?.takeIf { type.usesReps },
                     rightReps = rightInput.toIntOrNull()?.takeIf { type.usesReps },
                     rpe = if (uiState.value.settings.showRpe) rpeInput.toDoubleOrNull() else null,
@@ -811,13 +806,6 @@ fun WorkoutScreen(
     onOpenExercisePicker: () -> Unit,
     /** 打开全屏演示播放（组间休息时看动作要领） */
     onPlayMedia: (MediaRef) -> Unit = {},
-    /**
-     * 加入有氧：参数是 CardioActivity 的枚举名。
-     *
-     * 训练中加有氧最顺手的路径是「选一种运动 → 直接开始记录 → 结束写回本次训练」，
-     * 这样距离/配速/时长都是实测的，不用手填。
-     */
-    onOpenCardio: (activityKey: String, exerciseName: String) -> Unit = { _, _ -> },
     viewModel: WorkoutViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -907,8 +895,9 @@ fun WorkoutScreen(
                     }
                 },
                 actions = {
-                    // 「+ 有氧」：选一种运动 → 直接进独立采集页，结束时写回本次训练。
-                    // 放在顶栏而不是列表底部：临时加练时不用翻到列表末尾。
+                    // 「+ 有氧」：从动作库选一种，按普通动作路径加进本次训练。
+                    // 有氧不再单开采集页；加进来之后就是普通的「完成一组」——
+                    // 按动作类型填时长 / 距离 / 次数。放在顶栏：临时加练时不用翻列表。
                     Box {
                         TextButton(
                             onClick = { cardioMenuOpen = true },
@@ -925,10 +914,7 @@ fun WorkoutScreen(
                                     text = { Text(option.name) },
                                     onClick = {
                                         cardioMenuOpen = false
-                                        onOpenCardio(
-                                            resolveCardioActivity(option.name, option.type).name,
-                                            option.name,
-                                        )
+                                        viewModel.onAddCardioExercise(option.id)
                                     },
                                 )
                             }

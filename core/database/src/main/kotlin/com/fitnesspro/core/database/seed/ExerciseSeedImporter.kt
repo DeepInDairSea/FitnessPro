@@ -191,20 +191,22 @@ class ExerciseSeedImporter @Inject constructor(
         const val SEED_FILE = "exercise_seed.json"
 
         /**
-         * v6：有氧动作清单改为由 CardioActivity 枚举推导，并给每个有氧动作带上
-         * 默认处方（距离/计时类给秒数、跳绳给跳数）。升版让老安装重导一次 ——
+         * v7：有氧动作扩到 15 条（新增爬楼梯/爬楼机/动感单车/有氧操/波比跳/高抬腿），
+         * 并补齐分类体系字段（majorGroup=CARDIO、细分肌群、器械——以前是空的、
+         * 器械一律 OTHER）。升版让老安装重导一次 ——
          * 导入按名更新且保留收藏 / 媒体 / 用量 / id，自定义动作完全不参与，
          * 因此不会弄丢用户已有的计划、训练记录或收藏。
          */
-        const val FLAG_KEY = "exercise_seed_v6"
+        const val FLAG_KEY = "exercise_seed_v7"
 
         /**
          * 有氧动作清单。
          *
-         * **完全由 [CardioActivity] 推导**：名字、别名、计量类型、默认处方都取自枚举。
-         * 以前这里手写 9 条（名字 / 类型各写一遍），跳绳改成 REPS_TIME 时就漏掉过一处，
-         * 跳绳因此被当成距离动作。现在类型由 `measurement.exerciseType` 决定，
-         * 永远与采集端一致 —— 计划里跳绳是「次数 × 时长」，不是距离。
+         * **完全由 [CardioActivity] 推导**：名字、别名、器械、细分肌群、计量类型、
+         * 默认处方都取自枚举。以前这里手写 9 条（名字 / 类型各写一遍），跳绳改成
+         * REPS_TIME 时就漏掉过一处，跳绳因此被当成距离动作。现在类型由
+         * `measurement.exerciseType` 决定，永远与表单一致 —— 计划里跳绳是
+         * 「次数 × 时长」，不是距离。
          */
         private val CARDIO_SEEDS: List<SeedExercise> = CardioActivity.entries.map { activity ->
             SeedExercise(
@@ -212,7 +214,7 @@ class ExerciseSeedImporter @Inject constructor(
                 aliases = activity.aliases,
                 type = activity.measurement.exerciseType.name,
                 primaryMuscle = "CARDIO",
-                equipment = "OTHER",
+                equipment = activity.equipment.name,
                 defaultRestSeconds = 0,
                 defaultSets = 1,
                 defaultReps = activity.defaultPlanTarget,
@@ -220,6 +222,8 @@ class ExerciseSeedImporter @Inject constructor(
                 isBodyweight = true,
                 isCompound = true,
                 averageRepDurationSeconds = 60,
+                majorGroup = "CARDIO",
+                subGroup = activity.subGroup,
                 primaryMuscleVolume = "LARGE",
                 isBeginnerFriendly = true,
                 isWarmupSuitable = true,

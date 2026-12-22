@@ -52,7 +52,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavHostController
 import com.fitnesspro.core.mediaui.MediaPlayerScreen
-import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.MediaRef
 import com.fitnesspro.core.model.MediaType
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -81,7 +80,6 @@ import com.fitnesspro.feature.settings.PrivacyPolicyScreen
 import com.fitnesspro.feature.settings.SettingsScreen
 import com.fitnesspro.feature.workout.WorkoutScreen
 import com.fitnesspro.feature.workout.WorkoutSummaryScreen
-import com.fitnesspro.feature.workout.cardio.CardioSessionScreen
 import com.fitnesspro.onboarding.OnboardingScreen
 import com.fitnesspro.feature.stats.RecordsScreen
 import com.fitnesspro.ui.DataScreen
@@ -277,15 +275,6 @@ fun FitnessProNavHost(
                 },
                 onOpenSchedule = { navController.navigate(ROUTE_SCHEDULE) },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                // 有氧入口在「训练」tab 日历下方。此时还没有进行中的训练会话，
-                // sessionId 传 0，独立页结束时自己建一次训练并完成，自成一条历史记录。
-                onOpenCardio = {
-                    navController.navigate(
-                        "$ROUTE_CARDIO_SESSION/0?activity=${CardioActivity.OUTDOOR_RUN.name}",
-                    ) {
-                        launchSingleTop = true
-                    }
-                },
             )
         }
 
@@ -572,37 +561,7 @@ fun FitnessProNavHost(
                 onPlayMedia = { media ->
                     mediaPlayerRoute(media)?.let { navController.navigate(it) }
                 },
-                // 训练中加有氧：带上当前会话 id，独立采集页结束时把这次有氧
-                // 写成本次训练的一个动作（距离/次数 + 时长），而不是另起一条训练。
-                onOpenCardio = { activityKey, exerciseName ->
-                    // 动作名走查询参数：采集页要按**动作库里的名字**落库，不能用枚举的显示文案
-                    navController.navigate(
-                        "$ROUTE_CARDIO_SESSION/$sessionId?activity=$activityKey" +
-                            "&name=${android.net.Uri.encode(exerciseName)}",
-                    ) {
-                        launchSingleTop = true
-                    }
-                },
             )
-        }
-
-        // ---------------- 有氧采集（独立全屏页，入口在训练 tab 日历下方） ----------------
-        composable(
-            route = "$ROUTE_CARDIO_SESSION/{sessionId}?activity={activity}&name={name}",
-            arguments = listOf(
-                navArgument("sessionId") { type = NavType.LongType },
-                navArgument("activity") {
-                    type = NavType.StringType
-                    defaultValue = "OUTDOOR_RUN"
-                },
-                // 入口选中的动作库动作名；为空时采集页退回档位自己的内置名
-                navArgument("name") {
-                    type = NavType.StringType
-                    defaultValue = ""
-                },
-            ),
-        ) {
-            CardioSessionScreen(onNavigateBack = { navController.popBackStack() })
         }
 
         // ---------------- 训练总结 ----------------
@@ -778,7 +737,6 @@ private const val ROUTE_PLAN_EDIT_PREFIX = "plan_edit"
 private const val ROUTE_EXERCISE_PICKER = "exercise_picker"
 private const val ROUTE_WORKOUT_PREFIX = "workout"
 private const val ROUTE_WORKOUT_SUMMARY = "workout_summary"
-private const val ROUTE_CARDIO_SESSION = "cardio_session"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_PRIVACY = "privacy"
 private const val ROUTE_SCHEDULE = "schedule"

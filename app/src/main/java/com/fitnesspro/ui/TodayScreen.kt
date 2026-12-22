@@ -71,8 +71,6 @@ import com.fitnesspro.core.domain.repository.ScheduleRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.time.TimeProvider
-import com.fitnesspro.feature.workout.cardio.CardioSnapshot
-import com.fitnesspro.feature.workout.cardio.CardioTrackerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
@@ -181,14 +179,10 @@ class TodayViewModel @Inject constructor(
     private val sessionManager: WorkoutSessionManager,
     private val settings: SettingsRepository,
     private val time: TimeProvider,
-    private val cardioState: CardioTrackerState,
 ) : ViewModel() {
 
     private val starting = MutableStateFlow(false)
     val messageRes = MutableStateFlow<Int?>(null)
-
-    /** 有氧采集的实时快照：日历下方的入口卡片据此显示"正在记录" */
-    val cardioSnapshot: StateFlow<CardioSnapshot> = cardioState.snapshot
 
     /**
      * 周视图小结面板状态：点击周几 → 用本地缓存的 `TodayPlanItem` 立刻生成骨架展示，
@@ -560,8 +554,6 @@ fun TodayScreen(
     onOpenLibrary: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenSettings: () -> Unit,
-    /** 打开独立的有氧采集页 */
-    onOpenCardio: () -> Unit = {},
     viewModel: TodayViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -786,14 +778,8 @@ fun TodayScreen(
                 }
             }
 
-            // 有氧入口就放在日历（本周排程 + 训练日历）下方，跟排程紧挨着：
-            // 用户看今天练什么时顺手就能开一段跑步/骑行，不用再进训练执行页翻列表。
-            item(key = "cardio-entry") {
-                CardioEntryCard(
-                    snapshotFlow = viewModel.cardioSnapshot,
-                    onOpen = onOpenCardio,
-                )
-            }
+            // 有氧不再单开采集页：入口统一收敛到训练页顶栏「+ 有氧」，
+            // 从动作库选一条、按普通动作的"完成一组"记录时长/距离/次数。
         }
     }
 
@@ -1454,65 +1440,4 @@ private fun muscleChipColors(muscle: com.fitnesspro.core.model.MuscleGroup): Pai
     val bg = color.copy(alpha = 0.18f)
     val fg = color
     return bg to fg
-}
-
-/**
- * 日历下方的有氧入口。
- *
- * 位置刻意跟「本周排程 / 训练日历」紧挨着：看今天练什么的时候顺手就能开一段
- * 跑步或骑行，不用先进训练执行页再翻到列表底部。点进去是独立全屏采集页，
- * 结束时自成一条训练记录（没有已开始的会话时由页面自己创建并收尾）。
- *
- * 快照订阅放在卡片内部：前台服务每秒推一次数据，若在页面顶层 collect 会让
- * 整张今日页每秒重组。
- */
-@Composable
-private fun CardioEntryCard(
-    snapshotFlow: StateFlow<CardioSnapshot>,
-    onOpen: () -> Unit,
-) {
-    val snapshot by snapshotFlow.collectAsStateWithLifecycle()
-    SoftCard(
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onOpen,
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(FitnessTheme.spacing.s))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.today_cardio_entry),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    stringResource(R.string.today_cardio_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (snapshot.isTracking) {
-                    Text(
-                        stringResource(
-                            R.string.today_cardio_recording,
-                            "%.2f".format(snapshot.distanceMeters / 1000.0),
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Text(
-                "›",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
 }

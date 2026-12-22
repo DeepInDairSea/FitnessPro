@@ -3,69 +3,61 @@ package com.fitnesspro.core.model
 import kotlinx.serialization.Serializable
 
 /**
- * 有氧运动类型。
+ * 内置有氧运动清单（动作库种子的唯一来源）。
  *
- * 与 [ExerciseType] 正交：ExerciseType 决定「表单长什么样」（重量/次数/时长/距离），
- * CardioActivity 决定「怎么测」——要不要 GPS、要不要计步、速度合理上限是多少、
- * 没有 GPS 时用不用步幅估算。这样新增一种有氧不需要动表单枚举与容量计算。
- *
- * [maxPlausibleSpeedMps] 是**数据校准**的关键：GPS 漂移经常在瞬间给出 30~80 m/s
- * 的假位移，直接累加会把 5 公里跑成 8 公里。按运动类型的生理上限截断，
- * 比事后平滑更可靠（乐刻 / Keep / 步道乐跑都做这层 sanity check）。
+ * 与 [ExerciseType] 正交：ExerciseType 决定「表单长什么样」（时长/距离/次数），
+ * 本枚举决定「这条内置动作长什么样」——名字、别名、MET、计量维度与默认处方。
+ * 有氧记录与普通动作走同一套"完成一组"表单，不做实时采集与消耗估算
+ * （消耗取决于体重、肌肉量、体脂与配速，一个 MET 档位套所有人必然错得离谱）。
  */
 @Serializable
 enum class CardioActivity(
     /**
      * 动作库里的中文动作名。
      *
-     * 计划制定与训练中都要"选一种有氧"，而两处最终都要落到动作库里的那条记录上
-     * （计划里的处方、训练里要填的字段都由动作的 type 决定）。把名字放在枚举里，
-     * core:database 的动作种子直接引用它，两边就不可能对不上。
+     * 计划与训练两处最终都要落到动作库里的那条记录上（处方、表单字段都由
+     * 动作的 type 决定）。把名字放在枚举里，core:database 的动作种子直接
+     * 引用它，两边就不可能对不上。
      */
     val seedName: String,
     /** 动作库里的搜索别名 */
     val aliases: List<String>,
-    val usesGps: Boolean,
-    val countsSteps: Boolean,
+    /** 器械（Equipment 枚举名）：跑步机/椭圆机/划船机/爬楼机/动感单车是固定器械 */
+    val equipment: Equipment,
+    /** 细分肌群（ExerciseTaxonomy 里 MajorGroup.CARDIO 下的合法值） */
+    val subGroup: String,
     val met: Double,
-    val maxPlausibleSpeedMps: Double,
-    /** 无 GPS 时按步数估距离的默认步幅（米）；null = 不做步幅估算 */
-    val strideMeters: Double? = null,
-) {
-    OUTDOOR_RUN("户外跑步", listOf("跑步", "慢跑", "路跑"), true, true, 9.8, 8.0, 0.78),
-    TREADMILL("跑步机", listOf("室内跑步", "跑步机跑步"), false, true, 9.8, 7.0, 0.78),
-    WALKING("散步 / 快走", listOf("步行", "走路", "快走"), true, true, 3.8, 3.0, 0.68),
-    HIKING("登山徒步", listOf("徒步", "爬山", "登山"), true, true, 6.0, 3.5, 0.65),
-    CYCLING("骑行", listOf("自行车", "骑车", "单车"), true, false, 7.5, 22.0, null),
-    ELLIPTICAL("椭圆机", listOf("椭圆仪"), false, true, 5.0, 5.0, 0.60),
-    ROWING("划船机", listOf("划船", "划船器"), false, false, 7.0, 6.0, null),
-    JUMP_ROPE("跳绳", listOf("跳绳运动", "skip rope"), false, true, 11.0, 5.0, null),
-    SWIMMING("游泳", listOf("自由泳", "蛙泳", "仰泳"), false, false, 8.0, 3.0, null),
-    ;
-
-    /** 室内无 GPS 时是否允许用步数兜底估距离 */
-    val usesStepFallback: Boolean get() = !usesGps && countsSteps && strideMeters != null
-
     /**
      * 这项运动**按什么计量**。以前全链路默认「距离」：跳绳显示 0.00 km、
      * 配速 /km、保存时只落一条时长，用户看到的就是「跳绳怎么能是距离」。
      *
-     *  - [CardioMeasurement.DISTANCE]：GPS 实测或步幅估算，主指标 km，带配速/速度；
-     *  - [CardioMeasurement.REPS]：跳绳，主指标跳数（由计步传感器估算），带频率；
-     *  - [CardioMeasurement.TIME]：划船机/游泳本该按米，但当前没有可靠的采集源
-     *    （无 GPS、无计步、无步幅），距离恒为 0，因此只报时长，避免展示假距离。
+     *  - [CardioMeasurement.DISTANCE]：主指标 km（跑步/骑行类，器械面板上能读到距离）；
+     *  - [CardioMeasurement.REPS]：跳数（跳绳）或次数（波比跳）；
+     *  - [CardioMeasurement.TIME]：没有可靠的距离/次数来源，只记时长。
      */
-    val measurement: CardioMeasurement
-        get() = when (this) {
-            JUMP_ROPE -> CardioMeasurement.REPS
-            ROWING, SWIMMING -> CardioMeasurement.TIME
-            else -> CardioMeasurement.DISTANCE
-        }
+    val measurement: CardioMeasurement,
+) {
+    OUTDOOR_RUN("户外跑步", listOf("跑步", "慢跑", "路跑"), Equipment.BODYWEIGHT, "全身", 9.8, CardioMeasurement.DISTANCE),
+    TREADMILL("跑步机", listOf("室内跑步", "跑步机跑步"), Equipment.MACHINE, "下肢", 9.8, CardioMeasurement.DISTANCE),
+    WALKING("散步 / 快走", listOf("步行", "走路", "快走"), Equipment.BODYWEIGHT, "全身", 3.8, CardioMeasurement.DISTANCE),
+    HIKING("登山徒步", listOf("徒步", "爬山", "登山"), Equipment.BODYWEIGHT, "全身", 6.0, CardioMeasurement.DISTANCE),
+    CYCLING("骑行", listOf("自行车", "骑车", "单车"), Equipment.OTHER, "下肢", 7.5, CardioMeasurement.DISTANCE),
+    ELLIPTICAL("椭圆机", listOf("椭圆仪"), Equipment.MACHINE, "全身", 5.0, CardioMeasurement.DISTANCE),
+    ROWING("划船机", listOf("划船", "划船器"), Equipment.MACHINE, "全身", 7.0, CardioMeasurement.TIME),
+    JUMP_ROPE("跳绳", listOf("跳绳运动", "skip rope"), Equipment.OTHER, "全身", 11.0, CardioMeasurement.REPS),
+    SWIMMING("游泳", listOf("自由泳", "蛙泳", "仰泳"), Equipment.OTHER, "全身", 8.0, CardioMeasurement.TIME),
+    STAIR_CLIMB("爬楼梯", listOf("爬楼", "登楼梯", "楼梯"), Equipment.BODYWEIGHT, "下肢", 8.0, CardioMeasurement.TIME),
+    STAIR_MACHINE("爬楼机", listOf("台阶机", "登山机", "楼梯机"), Equipment.MACHINE, "下肢", 9.0, CardioMeasurement.TIME),
+    INDOOR_BIKE("动感单车", listOf("动感自行车", "室内单车", "单车课"), Equipment.MACHINE, "下肢", 8.5, CardioMeasurement.DISTANCE),
+    AEROBICS("有氧操", listOf("跳操", "健身操", "有氧舞蹈", "操课"), Equipment.BODYWEIGHT, "全身", 7.0, CardioMeasurement.TIME),
+    BURPEE("波比跳", listOf("立卧撑", "burpee"), Equipment.BODYWEIGHT, "全身", 8.0, CardioMeasurement.REPS),
+    HIGH_KNEES("高抬腿", listOf("原地高抬腿"), Equipment.BODYWEIGHT, "全身", 8.0, CardioMeasurement.TIME),
+    ;
 
     /**
      * 计划里的默认处方（一次训练量）。
      *
-     * 有氧动作的处方格按 type 显示：距离类与计时类填**秒数**，次数类填**跳数**。
+     * 有氧动作的处方格按 type 显示：距离类与计时类填**秒数**，次数类填**次数**。
      * 这里给一个能直接开练的默认值，用户再按自己情况改。
      */
     val defaultPlanTarget: String
@@ -81,13 +73,13 @@ enum class CardioActivity(
     }
 }
 
-/** 有氧运动的计量维度：决定 HUD 主指标、单位与保存时写入哪个成绩字段 */
+/** 有氧运动的计量维度：决定表单显示哪些字段与保存时写入哪个成绩字段 */
 @Serializable
 enum class CardioMeasurement {
-    /** 距离 + 时长（km、/km 配速、km/h） */
+    /** 距离 + 时长（km） */
     DISTANCE,
 
-    /** 次数 + 时长（跳数、次/分） */
+    /** 次数 + 时长（跳数/个数、次/分） */
     REPS,
 
     /** 仅时长（没有可信的距离/次数来源） */

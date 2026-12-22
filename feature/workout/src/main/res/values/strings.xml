@@ -74,57 +74,8 @@
     <string name="voice_last_record_reps">%1$d 次</string>
     <string name="voice_last_record_distance">%1$s 公里</string>
 
-    <!-- 有氧采集 -->
+    <!-- 有氧与普通动作同一套"完成一组"记录；「+ 有氧」只负责从动作库把动作加进来 -->
     <string name="workout_add_cardio">+ 有氧</string>
-    <string name="cardio_channel_name">有氧运动记录</string>
-    <string name="cardio_channel_desc">持续显示距离、时长与速度，保证息屏时 GPS 不被系统停止</string>
-    <string name="cardio_notification_title">%1$s · %2$s km</string>
-    <string name="cardio_notification_body">%1$s · %2$s km/h · %3$d 步</string>
-    <string name="cardio_notification_title_reps">%1$s · %2$d 次</string>
-    <string name="cardio_notification_body_reps">%1$s · %2$d 次/分</string>
-    <string name="cardio_notification_title_time">%1$s · %2$s</string>
-    <string name="cardio_notification_body_time">用时 %1$s</string>
-    <string name="cardio_estimated_suffix">（步数估算）</string>
-    <string name="cardio_stop">停止</string>
-
-    <string name="cardio_section">有氧记录</string>
-    <string name="cardio_pick_activity">运动类型</string>
-    <string name="cardio_start">开始记录</string>
-    <string name="cardio_finish">结束并填入本组</string>
-    <string name="cardio_pause">暂停</string>
-    <string name="cardio_resume">继续</string>
-    <string name="cardio_hud_distance">距离</string>
-    <string name="cardio_hud_duration">时长</string>
-    <string name="cardio_hud_pace">配速</string>
-    <string name="cardio_hud_speed">速度</string>
-    <string name="cardio_hud_steps">步数</string>
-    <string name="cardio_hud_accuracy">GPS 精度</string>
-    <string name="cardio_hud_reps">跳数</string>
-    <string name="cardio_hud_cadence">频率</string>
-    <string name="cardio_waiting_gps">等待 GPS 信号…</string>
-    <string name="cardio_estimated_hint">室内无 GPS，距离按步数估算</string>
-    <string name="cardio_permission_rationale">记录轨迹、步数与速度需要「位置信息」和「身体活动」权限；拒绝后仍可手动填写距离与时长。</string>
-    <string name="cardio_permission_denied">权限未授予，本次只记录时长（可手动填距离）</string>
-    <string name="cardio_distance_km">%1$s km</string>
-    <string name="cardio_speed_kmh">%1$s km/h</string>
-    <string name="cardio_pace_value">%1$d:%2$02d /km</string>
-    <string name="cardio_accuracy_value">±%1$d m</string>
-    <string name="cardio_reps_value">%1$d 次</string>
-    <string name="cardio_cadence_value">%1$d 次/分</string>
-    <!-- 计量维度提示：跳绳按次数、划船机/游泳只有时长，都不能说成距离 -->
-    <string name="cardio_measurement_reps_hint">跳数由计步传感器估算，不是精确计数</string>
-    <string name="cardio_measurement_time_hint">该项运动目前没有可靠的距离来源（无 GPS / 计步），只记录时长</string>
-
-    <!-- 独立有氧采集页 -->
-    <string name="cardio_session_title">有氧运动</string>
-    <string name="cardio_session_finish">结束并保存</string>
-    <string name="cardio_session_pace">当前配速</string>
-    <string name="cardio_session_max_speed">最高速度</string>
-    <string name="cardio_status_moving">运动中 · 数据实时更新</string>
-    <string name="cardio_status_still">尚未检测到位移 · 走起来会更准</string>
-    <string name="cardio_exit_title">结束本次记录？</string>
-    <string name="cardio_exit_body">当前还在记录，退出会丢弃这段数据。</string>
-    <string name="cardio_save_failed">保存失败，请重试</string>
 
     <!-- 训练页 -->
     <string name="workout_stop_alert">停止响铃 / 震动</string>

@@ -31,17 +31,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!--
-      有氧运动记录：息屏/后台持续取点必须有 FINE_LOCATION + location 型前台服务。
-      ACTIVITY_RECOGNITION 只影响 TYPE_STEP_COUNTER（API 29+ 要求），
-      用户拒绝时自动降级为「只记 GPS/时长、步数为 0」，不阻断记录。
-      不申请 ACCESS_BACKGROUND_LOCATION：我们只在可见通知的前台服务期间取位置，
-      "始终允许"会显著抬高隐私成本，也不需要。
+      有氧不采集 GPS/步数（与普通动作同一套"完成一组"记录），不申请任何定位/活动识别权限。
     -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <!--
       分享卡片"保存到相册"：Android 10+ 走 MediaStore 无需权限；
       仅 9 及以下需要运行时存储权限（maxSdkVersion 28 限定，不影响商店审核口径）。
@@ -90,12 +81,6 @@
             android:name="com.fitnesspro.feature.workout.timer.RestAlarmSoundService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
-
-        <!-- 有氧采集：只在用户点「开始记录」到「结束」期间存在，带持续通知 -->
-        <service
-            android:name="com.fitnesspro.feature.workout.cardio.CardioTrackingService"
-            android:exported="false"
-            android:foregroundServiceType="location" />
 
         <!-- 开机后清理已过期的休息计时状态（闹钟已被系统清除，不做恢复） -->
         <receiver

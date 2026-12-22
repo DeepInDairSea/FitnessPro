@@ -58,15 +58,6 @@
     <string name="exercise_type_weight_reps">重量 × 次数</string>
 
     <!-- 有氧运动类型 -->
-    <string name="cardio_outdoor_run">户外跑步</string>
-    <string name="cardio_treadmill">跑步机</string>
-    <string name="cardio_walking">散步 / 快走</string>
-    <string name="cardio_hiking">登山徒步</string>
-    <string name="cardio_cycling">骑行</string>
-    <string name="cardio_elliptical">椭圆机</string>
-    <string name="cardio_rowing">划船机</string>
-    <string name="cardio_jump_rope">跳绳</string>
-    <string name="cardio_swimming">游泳</string>
     <string name="exercise_type_reps_only">次数 + 负重（自重）</string>
     <string name="exercise_type_reps_count">纯次数（不带负重）</string>
     <string name="exercise_type_weight_time">重量 × 时长</string>

@@ -149,6 +149,9 @@ enum class MajorGroup(val displayName: String, /** 复用细分肌群的身份�
 
     /** 静态拉伸 */
     STRETCH("拉伸", MuscleGroup.OTHER),
+
+    /** 有氧运动（跑步、骑行、跳操等）—— 由 CardioActivity 种子归属到这里 */
+    CARDIO("有氧", MuscleGroup.CARDIO),
     ;
 
     companion object {

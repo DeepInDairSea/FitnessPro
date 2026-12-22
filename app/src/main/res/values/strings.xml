@@ -52,9 +52,6 @@
     <string name="today_week_rest_hint">周三休息（吃够热量 + 前臂康复三件套）· 周五 / 周日全休</string>
     <string name="today_calendar_entry">训练排程</string>
     <string name="today_calendar_hint">按日期安排训练计划 · 已完成的记录在「数据 → 历史」</string>
-    <string name="today_cardio_entry">有氧运动</string>
-    <string name="today_cardio_hint">跑步 / 散步 / 骑行 · GPS、步数、配速自动记录</string>
-    <string name="today_cardio_recording">正在记录 · 已走 %1$s km</string>
     <string name="today_start_failed">启动失败，请重试</string>
     <string name="today_active_sets">已完成 %1$d 组</string>
     <string name="today_continue">继续</string>
