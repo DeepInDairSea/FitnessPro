@@ -78,9 +78,14 @@ import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.domain.calculator.RepsRange
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.domain.repository.PlanRepository
+import com.fitnesspro.core.domain.repository.StatsRepository
+import com.fitnesspro.core.domain.repository.ExerciseDaySet
 import com.fitnesspro.core.model.ExerciseRole
+import com.fitnesspro.core.model.ExerciseTrendPoint
 import com.fitnesspro.core.model.ExerciseSnapshot
 import com.fitnesspro.core.model.CardioActivity
+import com.fitnesspro.core.model.CardioMeasurement
+import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.ExerciseFilter
 import com.fitnesspro.core.model.MajorGroup
 import com.fitnesspro.core.model.MuscleGroup
@@ -97,10 +102,12 @@ import com.fitnesspro.core.model.PlanExerciseItem
 import com.fitnesspro.core.model.PlannedSet
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -167,6 +174,7 @@ class PlanEditViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val planRepository: PlanRepository,
     private val exerciseRepository: ExerciseRepository,
+    private val statsRepository: StatsRepository,
     private val navResultBus: NavResultBus,
     private val mediaRegistrar: MediaRegistrar,
 ) : ViewModel() {
@@ -183,15 +191,53 @@ class PlanEditViewModel @Inject constructor(
     private val detailExercise = MutableStateFlow<Exercise?>(null)
     val detailExerciseState: StateFlow<Exercise?> = detailExercise.asStateFlow()
 
+    /** 动作详情里的历史柱状图数据；打开弹层时查一次，不订阅（聚合整段历史） */
+    private val detailTrend = MutableStateFlow<List<ExerciseTrendPoint>>(emptyList())
+    val detailTrendState: StateFlow<List<ExerciseTrendPoint>> = detailTrend.asStateFlow()
+
+    private val selectedTrendDay = MutableStateFlow<Long?>(null)
+    val selectedTrendDayState: StateFlow<Long?> = selectedTrendDay.asStateFlow()
+    private val trendDaySets = MutableStateFlow<List<ExerciseDaySet>>(emptyList())
+    val trendDaySetsState: StateFlow<List<ExerciseDaySet>> = trendDaySets.asStateFlow()
+
     fun openExerciseDetail(definitionId: Long?) {
         val id = definitionId ?: return
         viewModelScope.launch {
             detailExercise.value = exerciseRepository.getExercise(id)
+            detailTrend.value = runCatching { statsRepository.exerciseTrend(id) }
+                .getOrDefault(emptyList())
+            selectedTrendDay.value = null
+            trendDaySets.value = emptyList()
         }
     }
 
     fun closeExerciseDetail() {
         detailExercise.value = null
+        detailTrend.value = emptyList()
+        selectedTrendDay.value = null
+        trendDaySets.value = emptyList()
+    }
+
+    /** 柱状图点某一天：查当天实际完成的各组（0 次的记录不返回） */
+    fun onSelectTrendDay(epochDay: Long) {
+        val id = detailExercise.value?.id ?: return
+        selectedTrendDay.value = epochDay
+        viewModelScope.launch {
+            trendDaySets.value = runCatching {
+                statsRepository.exerciseSetsOnDay(id, epochDay)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** 排计划时改名：仓库会同步计划/历史的名称快照 */
+    fun onRenameExercise(newName: String) {
+        val current = detailExercise.value ?: return
+        viewModelScope.launch {
+            val outcome = exerciseRepository.updateExercise(current.copy(name = newName))
+            if (outcome is com.fitnesspro.core.model.result.Outcome.Success) {
+                detailExercise.value = current.copy(name = newName)
+            }
+        }
     }
 
     /**
@@ -326,27 +372,22 @@ class PlanEditViewModel @Inject constructor(
     }
 
     /**
-     * 把一种内置有氧加进计划草稿。
+     * 把一个动作库里的有氧动作加进计划草稿。
      *
-     * 有氧动作在动作库里是固定的 9 条（primaryMuscle = CARDIO），这里按名字对上 ——
-     * 名字来自 [CardioActivity] 枚举，与 core:database 的动作种子同源，
-     * 所以计划里这条动作的**类型**（次数 × 时长 / 距离 × 时长 / 仅时长）
-     * 一定与采集端一致，不会出现"计划里跳绳是距离"这种错位。
+     * 有氧清单现在直接列动作库（内置 9 条 + 用户自建），按 id 加进来即可 ——
+     * 动作的类型（次数 × 时长 / 距离 × 时长 / 仅时长）来自动作库本身，
+     * 与采集端按同一个动作解析出来的档位一致，不会出现"计划里跳绳是距离"这种错位。
      */
-    fun onAddCardio(activity: CardioActivity) {
-        viewModelScope.launch {
-            val cardio = exerciseRepository
-                .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
-                .first()
-                .firstOrNull { it.name == activity.seedName }
-            if (cardio == null) {
-                Timber.w("找不到内置有氧动作：%s", activity.seedName)
-                _uiState.update { it.copy(errorMessage = ERROR_CARDIO_NOT_FOUND) }
-                return@launch
-            }
-            addExerciseToDraft(cardio.id)
-        }
+    fun onAddCardioExercise(exerciseId: Long) {
+        viewModelScope.launch { addExerciseToDraft(exerciseId) }
     }
+
+    /**
+     * 「+ 有氧」清单：动作库里 primaryMuscle = 有氧 的全部动作。
+     */
+    val cardioExercises: StateFlow<List<Exercise>> = exerciseRepository
+        .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** 移除动作：只改草稿。真正的删除发生在保存时（savePlanDetail 会删掉不在列表里的动作） */
     fun onRemoveExercise(planExerciseId: Long) {
@@ -545,8 +586,10 @@ fun PlanEditScreen(
     viewModel: PlanEditViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // 有氧清单来自动作库（内置 9 条 + 用户自建），不是写死的枚举
+    val cardioExercises by viewModel.cardioExercises.collectAsStateWithLifecycle()
     var showExitDialog by remember { mutableStateOf(false) }
-    /** 「+ 有氧」弹窗：列出内置的 9 种有氧运动 */
+    /** 「+ 有氧」弹窗：列出动作库里的全部有氧动作 */
     var showCardioPicker by remember { mutableStateOf(false) }
 
     // 当前为哪个动作打开演示资源面板。null 表示面板关闭。
@@ -824,22 +867,26 @@ fun PlanEditScreen(
             title = { Text(stringResource(com.fitnesspro.feature.plans.R.string.plan_edit_cardio_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    CardioActivity.entries.forEach { activity ->
+                    cardioExercises.forEach { option ->
                         ListItem(
-                            headlineContent = {
-                                Text(stringResource(activity.labelRes()))
-                            },
+                            headlineContent = { Text(option.name) },
                             supportingContent = {
                                 Text(
                                     stringResource(
                                         com.fitnesspro.feature.plans.R.string.plan_edit_cardio_measure,
-                                        stringResource(activity.measurement.hintRes()),
+                                        stringResource(
+                                            when (option.type) {
+                                                ExerciseType.REPS_TIME -> CardioMeasurement.REPS
+                                                ExerciseType.TIME -> CardioMeasurement.TIME
+                                                else -> CardioMeasurement.DISTANCE
+                                            }.hintRes(),
+                                        ),
                                     ),
                                 )
                             },
                             modifier = Modifier.clickable {
                                 showCardioPicker = false
-                                viewModel.onAddCardio(activity)
+                                viewModel.onAddCardioExercise(option.id)
                             },
                         )
                     }
@@ -876,9 +923,17 @@ fun PlanEditScreen(
 
     // 动作详情弹层：排计划间隙点动作名称即可查要领，不用来回切动作库
     val detailExercise by viewModel.detailExerciseState.collectAsStateWithLifecycle()
+    val detailTrend by viewModel.detailTrendState.collectAsStateWithLifecycle()
+    val selectedTrendDay by viewModel.selectedTrendDayState.collectAsStateWithLifecycle()
+    val trendDaySets by viewModel.trendDaySetsState.collectAsStateWithLifecycle()
     ExerciseDetailSheet(
         exercise = detailExercise,
         onDismiss = viewModel::closeExerciseDetail,
+        trend = detailTrend,
+        onRename = viewModel::onRenameExercise,
+        onSelectDay = viewModel::onSelectTrendDay,
+        selectedDay = selectedTrendDay,
+        daySets = trendDaySets,
     )
 }
 

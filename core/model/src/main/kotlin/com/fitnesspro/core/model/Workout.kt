@@ -204,6 +204,8 @@ data class PrHit(
     val value: Double,
     val reps: Int? = null,
     val previousValue: Double? = null,
+    /** 创造该纪录的那一组的重量；用于把「容量 1500kg」还原成「60kg × 25 次」 */
+    val weightKg: Double? = null,
 )
 
 /** 历史记录列表项 */
@@ -245,6 +247,7 @@ internal object VolumePreview {
                 when (ex.exercise.type) {
                     ExerciseType.WEIGHT_REPS -> w * (s.reps ?: 0)
                     ExerciseType.REPS_ONLY -> ((bodyWeightKg ?: 0.0) + w) * (s.reps ?: 0)
+                    ExerciseType.REPS_COUNT -> (s.reps ?: 0).toDouble()
                     ExerciseType.WEIGHT_TIME -> w * ((s.durationSeconds ?: 0) / 60.0)
                     ExerciseType.WEIGHT_DISTANCE_TIME -> w * (s.distanceMeters ?: 0.0)
                     // 跳绳等「次数 × 时长」没有负重，不计入重量容量

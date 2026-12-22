@@ -7,6 +7,7 @@ import com.fitnesspro.core.data.workout.WorkoutSessionManager
 import com.fitnesspro.core.designsystem.theme.FitnessProTheme
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.domain.repository.StatsRepository
 import com.fitnesspro.core.model.ActiveExercise
 import com.fitnesspro.core.model.ActiveSet
 import com.fitnesspro.core.model.ActiveWorkout
@@ -62,6 +63,7 @@ class WorkoutScreenSmokeTest {
             sessionManager = sessionManager,
             settings = settings,
             exerciseRepository = mockk<ExerciseRepository>(relaxed = true),
+            statsRepository = mockk<StatsRepository>(relaxed = true),
             navResultBus = navBus,
             alertController = alertController,
             alarmRecovery = mockk<RestAlarmRecovery>(relaxed = true),
@@ -141,6 +143,7 @@ class WorkoutScreenSmokeTest {
             sessionManager = sessionManager,
             settings = settings,
             exerciseRepository = mockk<ExerciseRepository>(relaxed = true),
+            statsRepository = mockk<StatsRepository>(relaxed = true),
             navResultBus = navBus,
             alertController = alertController,
             alarmRecovery = mockk<RestAlarmRecovery>(relaxed = true),

@@ -144,9 +144,13 @@ fun FitnessProNavHost(
         val sessionId = startWorkoutSessionId ?: return@LaunchedEffect
         if (workoutHandled) return@LaunchedEffect
         workoutHandled = true
-        navController.navigate("$ROUTE_WORKOUT_PREFIX/$sessionId") {
-            launchSingleTop = true
-        }
+        // 通知携带的 Intent 可能来自旧版本、或此时导航图还没就绪。
+        // 导航失败时退回首页，绝不让异常冒出去成为"点通知就闪退"。
+        runCatching {
+            navController.navigate("$ROUTE_WORKOUT_PREFIX/$sessionId") {
+                launchSingleTop = true
+            }
+        }.onFailure { android.util.Log.w("FitnessProNav", "通知打开训练页失败", it) }
     }
 
     Scaffold(
@@ -570,8 +574,12 @@ fun FitnessProNavHost(
                 },
                 // 训练中加有氧：带上当前会话 id，独立采集页结束时把这次有氧
                 // 写成本次训练的一个动作（距离/次数 + 时长），而不是另起一条训练。
-                onOpenCardio = { activityKey ->
-                    navController.navigate("$ROUTE_CARDIO_SESSION/$sessionId?activity=$activityKey") {
+                onOpenCardio = { activityKey, exerciseName ->
+                    // 动作名走查询参数：采集页要按**动作库里的名字**落库，不能用枚举的显示文案
+                    navController.navigate(
+                        "$ROUTE_CARDIO_SESSION/$sessionId?activity=$activityKey" +
+                            "&name=${android.net.Uri.encode(exerciseName)}",
+                    ) {
                         launchSingleTop = true
                     }
                 },
@@ -580,12 +588,17 @@ fun FitnessProNavHost(
 
         // ---------------- 有氧采集（独立全屏页，入口在训练 tab 日历下方） ----------------
         composable(
-            route = "$ROUTE_CARDIO_SESSION/{sessionId}?activity={activity}",
+            route = "$ROUTE_CARDIO_SESSION/{sessionId}?activity={activity}&name={name}",
             arguments = listOf(
                 navArgument("sessionId") { type = NavType.LongType },
                 navArgument("activity") {
                     type = NavType.StringType
                     defaultValue = "OUTDOOR_RUN"
+                },
+                // 入口选中的动作库动作名；为空时采集页退回档位自己的内置名
+                navArgument("name") {
+                    type = NavType.StringType
+                    defaultValue = ""
                 },
             ),
         ) {

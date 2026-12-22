@@ -121,7 +121,7 @@
     <string name="cardio_session_pace">当前配速</string>
     <string name="cardio_session_max_speed">最高速度</string>
     <string name="cardio_status_moving">运动中 · 数据实时更新</string>
-    <string name="cardio_status_still">已静止 · 距离、配速与步数已冻结</string>
+    <string name="cardio_status_still">尚未检测到位移 · 走起来会更准</string>
     <string name="cardio_exit_title">结束本次记录？</string>
     <string name="cardio_exit_body">当前还在记录，退出会丢弃这段数据。</string>
     <string name="cardio_save_failed">保存失败，请重试</string>
@@ -139,6 +139,7 @@
     <string name="workout_volume">总容量</string>
     <string name="workout_calories">消耗</string>
     <string name="workout_calories_value">%1$d kcal</string>
+    <string name="workout_calories_not_estimated">—</string>
     <string name="workout_progress">%1$d / %2$d 组</string>
     <string name="workout_exercise_done_badge">已完成目标</string>
     <string name="workout_target_sets">目标 %1$d 组</string>
@@ -147,10 +148,10 @@
     <string name="workout_rest_seconds">组间休息 %1$d 秒</string>
     <string name="workout_last_time">上次：%1$s</string>
     <string name="workout_last_best">上次最好：%1$s</string>
-    <string name="workout_last_max_weight">上次最大重量：%1$s</string>
-    <string name="workout_last_max_volume">上次最大容量：%1$s kg</string>
+    <string name="workout_last_max_weight">上次最大重量：%1$s（那组 %2$d 次）</string>
+    <string name="workout_last_max_volume">上次最大容量：%1$s（%2$s × %3$d 次）</string>
     <string name="workout_last_max_distance">上次最远距离：%1$s m</string>
-    <string name="workout_last_max_duration">上次最长时间：%1$d 秒</string>
+    <string name="workout_last_max_duration">上次最长时长：%1$d 秒</string>
     <string name="workout_no_history">首次记录该动作</string>
     <string name="workout_exact_alarm_hint">开启精确闹钟，息屏后也能准时响铃</string>
     <string name="workout_exact_alarm_action">去开启</string>
@@ -169,6 +170,7 @@
     <string name="workout_set_label">第 %1$d 组</string>
     <string name="workout_weight_label">重量 (%1$s)</string>
     <string name="workout_weight_unit">重量单位</string>
+    <string name="workout_use_max_record">最大 %1$s</string>
     <string name="workout_weight_unit_follow">跟随设置</string>
     <string name="workout_reps_label">次数</string>
     <string name="workout_duration_label">时长（秒）</string>
@@ -198,11 +200,23 @@
     <string name="workout_set_bodyweight_label">体重 (%1$s)</string>
 
     <!-- 历史最佳 / 动作操作 -->
-    <string name="workout_best_weight">最佳 %1$s × %2$d</string>
-    <string name="workout_best_distance">最远 %1$s m</string>
-    <string name="workout_best_duration">最久 %1$ds</string>
-    <string name="workout_best_reps">最多次数 %1$d</string>
+    <string name="workout_best_weight">历史最佳重量：%1$s × %2$d</string>
+    <string name="workout_best_distance">历史最远距离：%1$s m</string>
+    <string name="workout_best_duration">历史最长时长：%1$d 秒</string>
+    <string name="workout_best_reps">历史最多次数：%1$d</string>
     <string name="workout_edit_rest">组间休息</string>
+    <string name="workout_start_rest">开始休息</string>
+    <string name="workout_generate_warmup">生成热身组</string>
+    <string name="workout_warmup_title">自定义热身组</string>
+    <string name="workout_warmup_hint">按正式重量（%1$s kg）的百分比生成；热身组不计入训练容量和 PR。</string>
+    <string name="workout_warmup_preset_classic">经典 3 组</string>
+    <string name="workout_warmup_preset_short">精简 2 组</string>
+    <string name="workout_warmup_preset_light">渐进 4 组</string>
+    <string name="workout_warmup_percent">重量 %</string>
+    <string name="workout_warmup_reps">次数</string>
+    <string name="workout_warmup_remove">删除</string>
+    <string name="workout_warmup_add">+ 加一组（最多 6 组）</string>
+    <string name="workout_warmup_preview">预览：%1$s</string>
     <string name="workout_edit_rest_title">调整组间休息</string>
     <!-- 训练中快速调整组数 / 次数 / 休息，可选记住 -->
     <string name="workout_quick_edit">快速调整</string>

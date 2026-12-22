@@ -67,7 +67,8 @@
     <string name="cardio_rowing">划船机</string>
     <string name="cardio_jump_rope">跳绳</string>
     <string name="cardio_swimming">游泳</string>
-    <string name="exercise_type_reps_only">仅次数（自重）</string>
+    <string name="exercise_type_reps_only">次数 + 负重（自重）</string>
+    <string name="exercise_type_reps_count">纯次数（不带负重）</string>
     <string name="exercise_type_weight_time">重量 × 时长</string>
     <string name="exercise_type_time">仅时长</string>
     <string name="exercise_type_distance_time">距离 × 时长</string>
@@ -142,6 +143,9 @@
     <string name="pr_max_reps">最多次数</string>
     <string name="pr_max_volume_set">单组最大容量（重量 × 次数）</string>
     <string name="pr_max_e1rm">估算极限重量（1RM）</string>
+    <string name="pr_max_distance">单次最远距离</string>
+    <string name="pr_max_duration">单次最长时长</string>
+    <string name="pr_max_speed">单次最高速度</string>
     <string name="pr_e1rm_hint">1RM = 按该组重量 × 次数推算的单次极限重量，并非实际完成</string>
 
     <!-- 无障碍描述 -->

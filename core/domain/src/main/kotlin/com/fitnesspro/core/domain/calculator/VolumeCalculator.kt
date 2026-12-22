@@ -39,6 +39,10 @@ object VolumeCalculator {
             // 自重动作：体重 + 附加重量（负重腰带时为正值，助力时为负值）
             ExerciseType.REPS_ONLY -> ((bodyWeightKg ?: 0.0) + weight) * reps
 
+            // 纯次数动作（卷腹等）：不乘体重也不乘负重，1 次 = 1 容量单位。
+            // 界面上这类动作的容量显示单位是「次」而不是 kg。
+            ExerciseType.REPS_COUNT -> reps.toDouble()
+
             // 按分钟计，避免以秒为单位时数值不可读
             ExerciseType.WEIGHT_TIME -> weight * ((set.durationSeconds ?: 0) / 60.0)
 

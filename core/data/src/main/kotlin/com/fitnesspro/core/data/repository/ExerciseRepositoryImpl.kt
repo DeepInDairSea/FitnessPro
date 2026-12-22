@@ -10,6 +10,8 @@ import com.fitnesspro.core.data.mapper.toDomain
 import com.fitnesspro.core.data.media.MediaRegistrar
 import com.fitnesspro.core.database.FitnessDatabase
 import com.fitnesspro.core.database.dao.ExerciseDao
+import com.fitnesspro.core.database.dao.PlanDao
+import com.fitnesspro.core.database.dao.WorkoutDao
 import com.fitnesspro.core.database.entity.ExerciseDefinitionEntity
 import com.fitnesspro.core.database.entity.ExerciseMuscleEntity
 import com.fitnesspro.core.database.seed.ExerciseSeedImporter
@@ -37,6 +39,8 @@ import javax.inject.Singleton
 class ExerciseRepositoryImpl @Inject constructor(
     private val database: FitnessDatabase,
     private val exerciseDao: ExerciseDao,
+    private val planDao: PlanDao,
+    private val workoutDao: WorkoutDao,
     private val seedImporter: ExerciseSeedImporter,
     private val mediaRegistrar: MediaRegistrar,
     private val time: TimeProvider,
@@ -166,6 +170,9 @@ class ExerciseRepositoryImpl @Inject constructor(
             }
         }
 
+        val oldName = exerciseDao.getById(exercise.id)?.name
+        val newName = exercise.name.trim()
+
         return runCatchingOutcomeSuspend {
             val now = time.nowEpochMs()
             database.withTransaction {
@@ -217,6 +224,13 @@ class ExerciseRepositoryImpl @Inject constructor(
                             ExerciseMuscleEntity(exerciseId = exercise.id, muscle = it.name)
                         }
                     )
+                }
+                // 计划表和历史会话都冗余存了动作名快照。改名时同步它们，
+                // 否则用户改完名回头看计划/历史，看到的还是旧名字。
+                // PR 表只存 definitionId，按 id 回查动作库，自动跟随，无需同步。
+                if (oldName != null && oldName != newName) {
+                    planDao.renameExerciseSnapshots(exercise.id, newName)
+                    workoutDao.renameExerciseSnapshots(exercise.id, newName)
                 }
             }
         }

@@ -82,6 +82,7 @@ import com.fitnesspro.core.designsystem.formatBytes
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.themePresetPreviewColors
 import com.fitnesspro.core.domain.reminder.WorkoutReminderScheduler
+import com.fitnesspro.core.domain.repository.AppInstallRecord
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.media.sound.AlarmSoundPlayer
@@ -281,6 +282,10 @@ class SettingsViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
+    /** 当前版本的安装/打包记录；关于页展示发布时间用 */
+    val appInstallRecord: StateFlow<AppInstallRecord?> = settings.appInstallRecord
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     init {
         viewModelScope.launch { maintenance.refreshCached() }
     }
@@ -449,6 +454,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val installRecord by viewModel.appInstallRecord.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     val packageName = context.packageName
@@ -1456,6 +1462,9 @@ fun SettingsScreen(
                         context.packageManager.getPackageInfo(context.packageName, 0).versionName
                     }.getOrNull() ?: "1.0"
                 }
+                val timestampFormat = remember {
+                    java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1476,10 +1485,38 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.settings_version, versionName),
+                        text = stringResource(
+                            R.string.settings_version,
+                            versionName,
+                            installRecord?.versionCode ?: 0L,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // 发布时间 = 打包时刻；同一 APK 重装多少次都不变。
+                    // 安装时间只反映"这台机器什么时候装的"，两者含义不同，分开展示。
+                    installRecord?.buildTimeEpochMs?.takeIf { it > 0L }?.let { built ->
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.settings_build_time,
+                                timestampFormat.format(java.util.Date(built)),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    installRecord?.installedAtEpochMs?.takeIf { it > 0L }?.let { installed ->
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.settings_installed_time,
+                                timestampFormat.format(java.util.Date(installed)),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = "© 2026 KerryZeng · MIT License",

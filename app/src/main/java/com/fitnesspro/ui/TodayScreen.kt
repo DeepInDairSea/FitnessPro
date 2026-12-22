@@ -133,6 +133,8 @@ data class DayPlanSummaryItem(
     val exercises: List<DayPlanExerciseRow>,
     /** 该计划在小结对应日期已有完成的训练 */
     val completed: Boolean = false,
+    /** true = 卡片展示的是当天实际执行的动作/组数，而非计划处方 */
+    val isActual: Boolean = false,
 )
 
 /** 小结里的单个动作行：只展示名称 + 组数 + 次数 + 肌群标签 */
@@ -226,23 +228,28 @@ class TodayViewModel @Inject constructor(
                     val map = coroutineScope {
                         req.items.map { item ->
                             async {
-                                val detail = planRepository.getPlanDetail(item.planId)
-                                val exercises = detail?.exercises.orEmpty().map { ex ->
-                                    DayPlanExerciseRow(
-                                        name = ex.exercise.name,
-                                        targetSets = ex.targetSets,
-                                        // ExerciseSnapshot 不带 defaultReps，取第一个组的次数处方
-                                        targetReps = ex.sets.firstNotNullOfOrNull { it.targetReps },
-                                        muscle = ex.exercise.primaryMuscle,
+                                // 当天已完成 → 优先展示**实际训练**的动作与组数。
+                                // 以前无论完成没完成都读 plan_*，训练中临时加/删动作、
+                                // 改组数之后小结根本反映不出来，看到的还是旧计划。
+                                val actual = loadCompletedPlanSummary(item.planId, req.epochDay)
+                                val payload = actual ?: run {
+                                    val detail = planRepository.getPlanDetail(item.planId)
+                                    val exercises = detail?.exercises.orEmpty().map { ex ->
+                                        DayPlanExerciseRow(
+                                            name = ex.exercise.name,
+                                            targetSets = ex.targetSets,
+                                            // ExerciseSnapshot 不带 defaultReps，取第一个组的次数处方
+                                            targetReps = ex.sets.firstNotNullOfOrNull { it.targetReps },
+                                            muscle = ex.exercise.primaryMuscle,
+                                        )
+                                    }
+                                    DayPlanDetailPayload(
+                                        totalSets = detail?.totalSets ?: 0,
+                                        exerciseCount = exercises.size,
+                                        muscles = exercises.mapNotNull { it.muscle }.distinct(),
+                                        exercises = exercises,
                                     )
                                 }
-                                val muscles = exercises.mapNotNull { it.muscle }.distinct()
-                                val payload = DayPlanDetailPayload(
-                                    totalSets = detail?.totalSets ?: 0,
-                                    exerciseCount = exercises.size,
-                                    muscles = muscles,
-                                    exercises = exercises,
-                                )
                                 item.planId to payload
                             }
                         }.awaitAll()
@@ -298,6 +305,59 @@ class TodayViewModel @Inject constructor(
         )
     }
 
+    /**
+     * 某计划在指定日期**实际完成了什么**：从已完成的 workout 会话明细聚合。
+     *
+     * 计划名仍然用日历/排程里的名字（保持不变），但动作、组数一律取本次训练快照，
+     * 因此训练中临时加的动作、删掉的动作、改过的组数都会如实反映在这里。
+     * 没有当天完成会话时返回 null，调用方回落到计划处方。
+     */
+    private suspend fun loadCompletedPlanSummary(
+        planId: Long,
+        epochDay: Long,
+    ): DayPlanDetailPayload? {
+        val from = time.startOfDayEpochMs(epochDay)
+        val to = time.startOfDayEpochMs(epochDay + 1)
+        val sessions = workoutRepository.observeHistoryInRange(from, to).first()
+            .filter {
+                it.planId == planId &&
+                    it.status == com.fitnesspro.core.model.SessionStatus.COMPLETED &&
+                    it.deletedAt == null
+            }
+        if (sessions.isEmpty()) return null
+
+        val details = sessions.mapNotNull { id ->
+            runCatching { sessionManager.getSessionDetail(id.id) }.getOrNull()
+        }
+        val rows = details.flatMap { it.exercises }
+            .groupBy { it.name }
+            .map { (name, exercises) ->
+                val completedSets = exercises.flatMap { ex ->
+                    ex.sets.filter {
+                        it.status == com.fitnesspro.core.model.SetStatus.COMPLETED &&
+                            it.setType != com.fitnesspro.core.model.SetType.WARMUP
+                    }
+                }
+                val reps = completedSets.mapNotNull { it.reps }.distinct().singleOrNull()
+                DayPlanExerciseRow(
+                    name = name,
+                    targetSets = completedSets.size,
+                    // 所有正式组次数一致时显示 "4 × 10"；否则只显示组数，避免误导
+                    targetReps = reps?.toString(),
+                    muscle = null,
+                )
+            }
+            .filter { it.targetSets > 0 }
+            .sortedByDescending { it.targetSets }
+        return DayPlanDetailPayload(
+            totalSets = rows.sumOf { it.targetSets },
+            exerciseCount = rows.size,
+            muscles = emptyList(),
+            exercises = rows,
+            isActual = true,
+        )
+    }
+
     /** 把"是否打开 + 已加载的详情"打包成单个流，给 5-arg combine 用 */
     private val daySummaryFlow: kotlinx.coroutines.flow.Flow<Pair<DaySummaryRequest?, DaySummaryDetails>> =
         _daySummaryBase.combine(_daySummaryDetails) { req, details -> req to details }
@@ -307,6 +367,7 @@ class TodayViewModel @Inject constructor(
         val exerciseCount: Int,
         val muscles: List<com.fitnesspro.core.model.MuscleGroup>,
         val exercises: List<DayPlanExerciseRow>,
+        val isActual: Boolean = false,
     )
 
     /**
@@ -434,6 +495,7 @@ class TodayViewModel @Inject constructor(
                         muscles = payload?.muscles.orEmpty(),
                         exercises = payload?.exercises.orEmpty(),
                         completed = date in data.completedDays[item.planId].orEmpty(),
+                        isActual = payload?.isActual == true,
                     )
                 },
             )
@@ -1233,6 +1295,21 @@ private fun DayPlanCard(
                                 color = CompletedGreen,
                                 modifier = Modifier
                                     .background(CompletedGreen.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        // 已完成的卡展示的是实际执行明细（含临时增删改），明确标注避免误读为原计划
+                        if (plan.isActual) {
+                            Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                            Text(
+                                text = stringResource(R.string.today_day_summary_actual),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant,
+                                        RoundedCornerShape(6.dp),
+                                    )
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }

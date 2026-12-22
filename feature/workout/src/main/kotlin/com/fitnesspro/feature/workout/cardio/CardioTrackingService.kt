@@ -71,7 +71,13 @@ class CardioTrackingService : Service(), LocationListener, SensorEventListener {
     private var pausedAtElapsedMs: Long? = null
 
     private var stepBaseline: Float? = null
+    /** 设备没有 TYPE_STEP_COUNTER 时退化到 TYPE_STEP_DETECTOR（每次事件 = 一步） */
+    private var usingStepDetector = false
     private var steps = 0
+    /** 上次步数事件时刻。用步频本身判断静止，绝不用 GPS 的 moving（散步会被误冻） */
+    private var lastStepEventElapsedMs = Long.MIN_VALUE
+    /** 单次增量合法但整段速率离谱（27 秒 351 步）时，还要按时间窗口限总速率 */
+    private val stepRateLimiter = StepRateLimiter()
     private var latestAccuracy: Float? = null
     private var running = false
 
@@ -135,7 +141,10 @@ class CardioTrackingService : Service(), LocationListener, SensorEventListener {
         pausedTotalMs = 0L
         pausedAtElapsedMs = null
         stepBaseline = null
+        usingStepDetector = false
         steps = 0
+        lastStepEventElapsedMs = Long.MIN_VALUE
+        stepRateLimiter.reset()
         latestAccuracy = null
         running = true
         publish()
@@ -184,11 +193,20 @@ class CardioTrackingService : Service(), LocationListener, SensorEventListener {
     private fun registerSensors() {
         if (!activity.countsSteps) return
         val manager = sensorManager ?: return
-        val sensor = manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        // 首选累计计步器（省电、系统已做防误判）；少数设备没有它时退到
+        // 步伐检测器：每触发一次就是一步，同样由硬件/系统滤波，不用自己碰加速度计。
+        val counter = manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        val detector = if (counter == null) {
+            manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        } else {
+            null
+        }
+        val sensor = counter ?: detector
         if (sensor == null) {
-            Timber.w("设备没有 TYPE_STEP_COUNTER，步数保持 0")
+            Timber.w("设备没有硬件计步器，步数保持 0")
             return
         }
+        usingStepDetector = counter == null
         // API 29+ 需要 ACTIVITY_RECOGNITION；未授予时静默降级，不能让整个记录崩掉
         runCatching {
             manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
@@ -213,34 +231,56 @@ class CardioTrackingService : Service(), LocationListener, SensorEventListener {
         } else {
             nowElapsed
         }
+        // 部分 ROM 的 Location 不带 accuracy 或填 0。累加器会拒掉 accuracy<=0 的点，
+        // 结果就是距离永远 0。给一个保守的默认值，宁可精度差也不要没数据。
+        // HUD 必须显示**同一个**清洗后的值，否则会出现「距离 0、精度 ±0m」这种
+        // 自相矛盾的数字（真实定位不可能有 0 米误差）。
+        val accuracy = if (location.hasAccuracy() && location.accuracy > 0f) {
+            location.accuracy
+        } else {
+            10f
+        }
         val accepted = acc.accept(
             GeoFix(
                 latitude = location.latitude,
                 longitude = location.longitude,
-                accuracyMeters = if (location.hasAccuracy()) location.accuracy else 0f,
+                accuracyMeters = accuracy,
                 elapsedMs = fixElapsedMs,
                 provider = location.provider.orEmpty(),
             ),
         )
-        if (location.hasAccuracy()) latestAccuracy = location.accuracy
+        latestAccuracy = accuracy
         if (accepted) publish()
+    }
+
+    /**
+     * 用**步频**而不是 GPS 判静止。
+     *
+     * 旧逻辑：GPS 判定静止就冻结步数。散步每秒都在走、但 GPS 每 5–8 秒才出一次
+     * 有效位移，于是走路的步数被当成"原地晃动"吞掉大半 —— 这是步数不准的主因。
+     * 现在只看传感器自己：超过 5 秒没有事件后的孤立一步视为口袋晃动丢弃，
+     * 后续间隔恢复正常的步照常计。累计式传感器的 baseline 无论如何都要更新。
+     */
+    private fun shouldCountStep(nowElapsedMs: Long): Boolean {
+        val last = lastStepEventElapsedMs
+        lastStepEventElapsedMs = nowElapsedMs
+        if (last == Long.MIN_VALUE) return true
+        return nowElapsedMs - last <= STEP_IDLE_MS
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!running || pausedAtElapsedMs != null) return
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        if (usingStepDetector && event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
+            if (shouldCountStep(nowElapsedMs)) steps += stepRateLimiter.accept(1, nowElapsedMs)
+            return
+        }
         val raw = event.values.firstOrNull() ?: return
         val (delta, baseline) = StepCounter.delta(raw, stepBaseline)
         stepBaseline = baseline
-        // 户外 GPS 判定静止时冻结步数：硬件计步器在手机放口袋里晃动、人原地站着
-        // 也会加，用户看到「原地不动步数还在涨」就是这里。基线仍要更新，这样恢复
-        // 移动时不会把静止期攒下的一次性跳变算进来。室内（无 GPS）照常计步，
-        // 因为跑步机上人确实在动、只是没有位置变化。
-        if (activity.usesGps &&
-            accumulator?.isStationary(SystemClock.elapsedRealtime()) == true
-        ) {
-            return
+        if (shouldCountStep(nowElapsedMs)) {
+            steps += stepRateLimiter.accept(delta, nowElapsedMs)
         }
-        steps += delta
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -395,6 +435,8 @@ class CardioTrackingService : Service(), LocationListener, SensorEventListener {
 
         const val CHANNEL_ID = "cardio_tracking"
         const val NOTIFICATION_ID = 4201
+        /** 超过这么久没步数事件，下一孤立一步判为口袋晃动 */
+        const val STEP_IDLE_MS = 5_000L
         private const val REQ_OPEN = 4202
         private const val REQ_STOP = 4203
 

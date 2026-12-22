@@ -21,8 +21,32 @@ import kotlinx.coroutines.flow.Flow
  *
  * 读取统一通过 [settings] Flow 或 [current] 快照；写方法均幂等且 suspend。
  */
+/**
+ * 当前安装版本的落点，每次覆盖。
+ *
+ * 两个时间含义不同，缺一不可：
+ *  - [buildTimeEpochMs]：**打包时刻**，由构建脚本写进 BuildConfig。同一个 APK 无论重装几次都不变，
+ *    是"这个版本是什么时候发布的"的唯一可靠答案。
+ *  - [installedAtEpochMs]：本机安装/更新时刻。同一版本重装会变，只反映"我什么时候装的"。
+ */
+data class AppInstallRecord(
+    val versionCode: Long,
+    val installedAtEpochMs: Long,
+    val buildTimeEpochMs: Long = 0L,
+)
+
 interface SettingsRepository {
     val settings: Flow<UserSettings>
+
+    /** 最近一次安装/更新的版本与时间；首次安装前为 null */
+    val appInstallRecord: Flow<AppInstallRecord?>
+
+    /** 记录当前版本安装时刻；版本号变化时由应用层覆盖写入 */
+    suspend fun recordAppInstall(
+        versionCode: Long,
+        installedAtEpochMs: Long,
+        buildTimeEpochMs: Long = 0L,
+    )
 
     /** 一次性读取当前值（用于命令式场景，例如记录一组时判断是否自动开始休息） */
     suspend fun current(): UserSettings

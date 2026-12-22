@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fitnesspro.core.domain.repository.AppInstallRecord
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.model.CalorieEstimationMode
 import com.fitnesspro.core.model.CustomThemeSlot
@@ -42,6 +43,26 @@ class SettingsDataStore @Inject constructor(
     private val store: DataStore<Preferences> get() = context.settingsDataStore
 
     override val settings: Flow<UserSettings> = store.data.map { it.toUserSettings() }
+
+    override val appInstallRecord: Flow<AppInstallRecord?> = store.data.map { prefs ->
+        val version = prefs[Keys.APP_VERSION_CODE] ?: return@map null
+        val installedAt = prefs[Keys.APP_INSTALLED_AT] ?: return@map null
+        AppInstallRecord(
+            versionCode = version,
+            installedAtEpochMs = installedAt,
+            buildTimeEpochMs = prefs[Keys.APP_BUILD_TIME] ?: 0L,
+        )
+    }
+
+    override suspend fun recordAppInstall(
+        versionCode: Long,
+        installedAtEpochMs: Long,
+        buildTimeEpochMs: Long,
+    ) = edit { prefs ->
+        prefs[Keys.APP_VERSION_CODE] = versionCode
+        prefs[Keys.APP_INSTALLED_AT] = installedAtEpochMs
+        prefs[Keys.APP_BUILD_TIME] = buildTimeEpochMs
+    }
 
     override suspend fun current(): UserSettings = settings.first()
 
@@ -392,5 +413,8 @@ class SettingsDataStore @Inject constructor(
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val PRIVACY_ACCEPTED_AT = longPreferencesKey("privacy_accepted_at")
         val CRASH_REPORTING = booleanPreferencesKey("crash_reporting")
+        val APP_VERSION_CODE = longPreferencesKey("app_version_code")
+        val APP_INSTALLED_AT = longPreferencesKey("app_installed_at")
+        val APP_BUILD_TIME = longPreferencesKey("app_build_time")
     }
 }

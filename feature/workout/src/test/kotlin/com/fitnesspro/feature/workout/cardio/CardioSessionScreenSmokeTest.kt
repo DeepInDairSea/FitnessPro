@@ -10,6 +10,7 @@ import com.fitnesspro.core.data.workout.LogSetInput
 import com.fitnesspro.core.data.workout.SummaryInput
 import com.fitnesspro.core.data.workout.WorkoutSessionManager
 import com.fitnesspro.core.designsystem.theme.FitnessProTheme
+import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.ExerciseType
 import com.fitnesspro.core.model.result.Outcome
@@ -270,6 +271,7 @@ class CardioSessionScreenSmokeTest {
         sessionManager: WorkoutSessionManager = mockk(relaxed = true),
         sessionId: Long = 1L,
         tracker: CardioTrackerState = CardioTrackerState(),
+        exerciseRepository: ExerciseRepository = mockk(relaxed = true),
         activityKey: String = "OUTDOOR_RUN",
     ) = CardioSessionViewModel(
         savedStateHandle = SavedStateHandle(
@@ -277,5 +279,6 @@ class CardioSessionScreenSmokeTest {
         ),
         sessionManager = sessionManager,
         tracker = tracker,
+        exerciseRepository = exerciseRepository,
     )
 }

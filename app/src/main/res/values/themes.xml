@@ -22,13 +22,10 @@
       compat 属性（无 android: 前缀）与平台属性成对设置，覆盖新旧两套实现。
     -->
     <style name="Theme.FitnessPro.Splash" parent="Theme.SplashScreen">
-        <!-- 注意：splash 背景只接受纯色（@color），塞 drawable 会被系统忽略并回退白屏 -->
-        <!-- 图标用自适应图标（与桌面图标同一资源）：系统层对自适应图标统一做圆形裁切，
-             非自适应 drawable 会被系统做 legacy 八边形处理，与应用内形状不一致 -->
-        <item name="windowSplashScreenBackground">@color/cold_start_splash_color</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="android:windowSplashScreenBackground">@color/cold_start_splash_color</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenBackground">@drawable/cold_start_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@drawable/cold_start_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="android:windowBackground">@drawable/cold_start_background</item>
         <item name="postSplashScreenTheme">@style/Theme.FitnessPro</item>
     </style>

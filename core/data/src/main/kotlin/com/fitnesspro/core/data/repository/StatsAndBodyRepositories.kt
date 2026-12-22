@@ -27,6 +27,7 @@ import com.fitnesspro.core.database.entity.BodyMeasurementEntity
 import com.fitnesspro.core.database.entity.PersonalRecordEntity
 import com.fitnesspro.core.domain.repository.BodyRepository
 import com.fitnesspro.core.domain.repository.DayCount
+import com.fitnesspro.core.domain.repository.ExerciseDaySet
 import com.fitnesspro.core.domain.repository.ExerciseFrequency
 import com.fitnesspro.core.domain.repository.MediaStatisticsRepository
 import com.fitnesspro.core.domain.repository.MuscleVolume
@@ -61,6 +62,14 @@ class StatsRepositoryImpl @Inject constructor(
 
     override suspend fun exerciseTrend(exerciseDefinitionId: Long): List<ExerciseTrendPoint> =
         statsDao.exerciseTrend(exerciseDefinitionId).map { it.toDomain() }
+
+    override suspend fun exerciseSetsOnDay(
+        exerciseDefinitionId: Long,
+        epochDay: Long,
+    ): List<ExerciseDaySet> = statsDao.exerciseSetsOnDay(exerciseDefinitionId, epochDay)
+        .map { it.toDomain() }
+        // 0 次 / 0 距离 / 0 时长的记录不算「做了一组」，按实际做过的组数展示
+        .filter { it.countsAsSet }
 
     override suspend fun calendarHeatmap(): List<DayCount> =
         statsDao.calendarHeatmap().map { it.toDomain() }
@@ -145,12 +154,13 @@ class BodyRepositoryImpl @Inject constructor(
         runCatchingOutcomeSuspend {
             val now = time.nowEpochMs()
             val epochDay = measurement.epochDay.takeIf { it > 0 } ?: time.todayEpochDay()
-            val existing = bodyDao.getByDay(epochDay)
+            val existing = bodyDao.getByDayAndSlot(epochDay, measurement.slot.name)
 
             if (existing == null) {
                 bodyDao.insert(
                     BodyMeasurementEntity(
                         epochDay = epochDay,
+                        slot = measurement.slot.name,
                         recordedAt = measurement.recordedAt.takeIf { it > 0 } ?: now,
                         weightKg = measurement.weightKg,
                         bodyFatPercent = measurement.bodyFatPercent,
@@ -171,10 +181,11 @@ class BodyRepositoryImpl @Inject constructor(
                     )
                 )
             } else {
-                // 同一天重复录入视为修正，覆盖而不是新增 —— 避免趋势图上出现同一天两个点
+                // 同一天**同一时段**重复录入视为修正，覆盖而不是新增；早/晚互不影响
                 bodyDao.update(
                     existing.copy(
                         recordedAt = now,
+                        slot = measurement.slot.name,
                         weightKg = measurement.weightKg ?: existing.weightKg,
                         bodyFatPercent = measurement.bodyFatPercent ?: existing.bodyFatPercent,
                         muscleMassKg = measurement.muscleMassKg ?: existing.muscleMassKg,
@@ -235,11 +246,21 @@ class PersonalRecordRepositoryImpl @Inject constructor(
             check(prDao.deleteById(recordId) > 0) { "纪录已不存在" }
         }
 
+    override suspend fun rebuildAll(): Outcome<Unit> = runCatchingOutcomeSuspend {
+        // 只遍历已经有纪录行的动作；没有纪录的动作不需要凭空生成（也不该弹提示）
+        val ids = prDao.observeAll().first()
+            .map { it.exerciseDefinitionId }
+            .distinct()
+        ids.forEach { id ->
+            check(rebuildForExercise(id) is Outcome.Success) { "重建动作 $id 的纪录失败" }
+        }
+    }
+
     /**
-     * 按时间回放该动作全部完成组，重建四类纪录。
+     * 按时间回放该动作全部完成组，重建所有类型的纪录。
      *
      * 复用 [PersonalRecordDetector] 而不是各写一份取最大值：判定规则（排除热身、
-     * MAX_REPS 只在可比负荷下生效、1RM >12 次不算）都在那里，重算必须与实时判定同源，
+     * 1RM >12 次不算）都在那里，重算必须与实时判定同源，
      * 否则"重算后数字和训练时看到的不一样"会变成新的 bug。
      */
     override suspend fun rebuildForExercise(exerciseDefinitionId: Long): Outcome<Unit> =
@@ -277,7 +298,13 @@ class PersonalRecordRepositoryImpl @Inject constructor(
                     exerciseDefinitionId = exerciseDefinitionId,
                     prType = type.name,
                     value = hit.value,
-                    unit = if (type == PrType.MAX_REPS) "reps" else "kg",
+                    unit = when (type) {
+                        PrType.MAX_REPS -> "reps"
+                        PrType.MAX_DISTANCE -> "m"
+                        PrType.MAX_DURATION -> "s"
+                        PrType.MAX_SPEED -> "m/s"
+                        else -> "kg"
+                    },
                     reps = hit.reps,
                     weightKg = src.weightKg,
                     achievedAt = src.achievedAt,

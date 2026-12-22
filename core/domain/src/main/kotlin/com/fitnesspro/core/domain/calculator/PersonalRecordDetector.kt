@@ -7,12 +7,25 @@ import com.fitnesspro.core.model.SetType
 import com.fitnesspro.core.model.UnitConversion
 
 /**
- * 个人纪录判定。
+ * 个人纪录判定 —— 口径只有一句话：
+ *
+ * **每项纪录 = 该动作全部历史正式组中，同一指标的最大值；严格变大才算新纪录。**
+ *
+ * 具体指标（每一项都单独取 max，互不拼接）：
+ *  - 最大重量：max(weightKg)，需至少 1 次
+ *  - 最多次数：max(totalReps)，**不设重量门槛**（用户要的就是简单比较；
+ *    展示时带出同一组的重量，避免"5kg×30 当作大重量选手的次数纪录"的歧义）
+ *  - 单组最大容量：max(该组容量，按动作容量口径)
+ *  - 最大估算 1RM：max(estimate)，次数超过可靠上限时不算
+ *  - 最远距离 / 最长时长 / 最高平均速度：有氧三项
  *
  * 三条硬规则（都在单元测试里锁住）：
  *  1. 只有**正式组**参与判定 —— 热身组重量往往很低不会误报，但递减组会误报，因此一并排除
  *  2. 只有**已完成**的组参与 —— 跳过/失败的组不算
  *  3. 1RM 估算在次数 > [OneRmCalculator.MAX_RELIABLE_REPS] 时返回 null，不参与判定
+ *
+ * 纪录表（`personal_record`）只是这份计算的**缓存**，不是判定依据；
+ * 任何历史改动都要用本类重算对账（见 PersonalRecordRepository.rebuildAll）。
  */
 class PersonalRecordDetector {
 
@@ -61,16 +74,11 @@ class PersonalRecordDetector {
             }
         }
 
-        // 1b) 单组最多次数
-        // 「同重量做更多次」是最常见也最该被承认的进步：8kg × 15 一定强于 8kg × 12。
-        // 但 1RM 在 >12 次时不可靠（返回 null），重量又没变，之前这里会一条纪录都不产出，
-        // 用户看到的就是「15 次没记录、12 次反而记录了」。独立出 MAX_REPS 类型补上这个缺口。
-        //
-        // 限定"重量不低于历史最大重量"：否则 100kg 的硬拉选手做一组 5kg × 30 也会被判成
-        // 「最多次数纪录」，这个数字对他没有任何意义，只会让纪录页充满噪音。
-        val bestWeightSoFar = existing[PrType.MAX_WEIGHT]
-        val loadIsComparable = weight == null || bestWeightSoFar == null || weight >= bestWeightSoFar
-        if (totalReps >= 1 && loadIsComparable) {
+        // 1b) 单组最多次数 = 单纯的历史最大次数。
+        // 之前额外要求"重量不低于历史最大重量"，导致 40kg×8 存在时 30kg×12 不报次数纪录，
+        // 用户看到的就是"明明 12 比 8 多却不更新"。按统一口径去掉这个隐藏条件，
+        // 该动作的负重上下文由 Hits 的 weightKg/reps 带出展示，不参与比较。
+        if (totalReps >= 1) {
             val previous = existing[PrType.MAX_REPS]
             if (previous == null || totalReps > previous) {
                 results += Result.Hit(PrType.MAX_REPS, totalReps.toDouble(), previous, totalReps)
@@ -106,6 +114,31 @@ class PersonalRecordDetector {
             }
         }
 
+        // 4) 有氧纪录：距离 / 时长 / 平均速度。
+        // 有氧组没有重量和次数，前面四种力量口径都不会命中；不在这里补上，
+        // 用户跑得再远也永远看不到新纪录。
+        val distance = set.distanceMeters
+        if (distance != null && distance > 0.0) {
+            val previous = existing[PrType.MAX_DISTANCE]
+            if (previous == null || distance > previous) {
+                results += Result.Hit(PrType.MAX_DISTANCE, distance, previous)
+            }
+        }
+        val duration = set.durationSeconds
+        if (duration != null && duration > 0) {
+            val previous = existing[PrType.MAX_DURATION]
+            if (previous == null || duration > previous) {
+                results += Result.Hit(PrType.MAX_DURATION, duration.toDouble(), previous)
+            }
+        }
+        if (distance != null && duration != null && duration >= 1 && distance > 0.0) {
+            val speed = distance * 1000.0 / duration
+            val previous = existing[PrType.MAX_SPEED]
+            if (previous == null || speed > previous) {
+                results += Result.Hit(PrType.MAX_SPEED, speed, previous)
+            }
+        }
+
         return results
     }
 
@@ -127,9 +160,12 @@ class PersonalRecordDetector {
             .maxByOrNull { importance(it.prType) }
 
     private fun importance(type: PrType): Int = when (type) {
-        PrType.MAX_WEIGHT -> 4
-        PrType.MAX_E1RM -> 3
-        PrType.MAX_VOLUME_SET -> 2
-        PrType.MAX_REPS -> 1
+        PrType.MAX_WEIGHT -> 7
+        PrType.MAX_E1RM -> 6
+        PrType.MAX_VOLUME_SET -> 5
+        PrType.MAX_REPS -> 4
+        PrType.MAX_DISTANCE -> 3
+        PrType.MAX_DURATION -> 2
+        PrType.MAX_SPEED -> 1
     }
 }

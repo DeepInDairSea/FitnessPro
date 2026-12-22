@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface PlanDao {
 
+    /**
+     * 动作改名后同步计划里的冗余名称快照。
+     * 不更新 plan_* 行的其他字段（处方/组数属于用户数据，不能被改名碰到）。
+     */
+    @Query("UPDATE plan_exercise SET nameSnapshot = :name WHERE exerciseDefinitionId = :exerciseId")
+    suspend fun renameExerciseSnapshots(exerciseId: Long, name: String)
+
     // ------------------------------------------------------------------
     // 列表（轻量投影，绝不 SELECT * 加载动作明细）
     // ------------------------------------------------------------------

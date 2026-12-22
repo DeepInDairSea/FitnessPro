@@ -41,6 +41,17 @@ class VolumeCalculatorTest {
         assertEquals(750.0, VolumeCalculator.setVolume(set, bodyWeightKg = 75.0), 0.001)
     }
 
+    @Test
+    fun `纯次数动作按次数计容量且不受体重与残留重量影响`() {
+        val set = SetRecord(
+            exerciseType = ExerciseType.REPS_COUNT,
+            weightKg = 30.0, // 界面已隐藏重量输入；即便状态里残留也不能参与
+            reps = 25,
+        )
+        assertEquals(25.0, VolumeCalculator.setVolume(set, bodyWeightKg = 75.0), 0.001)
+        assertEquals(25.0, VolumeCalculator.setVolume(set, bodyWeightKg = null), 0.001)
+    }
+
     // T3: 热身组默认不计入容量
     @Test
     fun `warmup set excluded by default`() {

@@ -76,6 +76,7 @@ import com.fitnesspro.core.domain.repository.FoodRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.repository.WorkoutRepository
 import com.fitnesspro.core.model.BodyMeasurement
+import com.fitnesspro.core.model.BodySlot
 import com.fitnesspro.core.model.DataSource
 import com.fitnesspro.core.model.WeightUnit
 import com.fitnesspro.core.model.time.TimeProvider
@@ -278,6 +279,7 @@ class BodyViewModel @Inject constructor(
         armInput: String,
         thighInput: String,
         calfInput: String,
+        slot: BodySlot = BodySlot.ANY,
     ) {
         viewModelScope.launch {
             val unit = settings.current().weightUnit
@@ -309,6 +311,7 @@ class BodyViewModel @Inject constructor(
                     thighCm = thighInput.trim().toDoubleOrNull(),
                     calfCm = calfInput.trim().toDoubleOrNull(),
                     source = DataSource.MANUAL,
+                    slot = slot,
                 )
             )
             message.value = if (outcome.isSuccess) "已保存" else "保存失败"
@@ -559,6 +562,8 @@ fun BodyScreen(
     var thigh by rememberSaveable { mutableStateOf("") }
     var calf by rememberSaveable { mutableStateOf("") }
     var showMore by rememberSaveable { mutableStateOf(false) }
+    // 早/晚分开记：同一天两条互不覆盖，体重一天内能差 1–2kg
+    var slot by rememberSaveable { mutableStateOf(BodySlot.ANY) }
     // 身体记录是硬删除（没有回收站），必须二次确认
     var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
 
@@ -628,6 +633,26 @@ fun BodyScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
+                        Spacer(Modifier.height(FitnessTheme.spacing.s))
+                        Text(
+                            stringResource(BodyR.string.body_slot_label),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                            BodySlot.entries.forEach { option ->
+                                FilterChip(
+                                    selected = slot == option,
+                                    onClick = { slot = option },
+                                    label = { Text(stringResource(option.labelRes())) },
+                                )
+                            }
+                        }
+                        Text(
+                            stringResource(BodyR.string.body_slot_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
                         TextButton(onClick = { showMore = !showMore }) {
                             Text(
                                 stringResource(
@@ -659,6 +684,7 @@ fun BodyScreen(
                                 viewModel.save(
                                     weight, bodyFat, muscleMass, height, visceral,
                                     chest, waist, hip, arm, thigh, calf,
+                                    slot = slot,
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -913,4 +939,10 @@ private fun BodyRecordRow(
             }
         }
     }
+}
+
+private fun BodySlot.labelRes(): Int = when (this) {
+    BodySlot.MORNING -> BodyR.string.body_slot_morning
+    BodySlot.EVENING -> BodyR.string.body_slot_evening
+    BodySlot.ANY -> BodyR.string.body_slot_any
 }

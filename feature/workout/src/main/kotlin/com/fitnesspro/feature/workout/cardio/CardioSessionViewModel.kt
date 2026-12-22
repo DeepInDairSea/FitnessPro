@@ -2,14 +2,21 @@ package com.fitnesspro.feature.workout.cardio
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.fitnesspro.core.data.workout.LogSetInput
 import com.fitnesspro.core.data.workout.SummaryInput
 import com.fitnesspro.core.data.workout.WorkoutSessionManager
+import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.model.CardioMeasurement
+import com.fitnesspro.core.model.Exercise
+import com.fitnesspro.core.model.ExerciseFilter
+import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.SetType
 import com.fitnesspro.core.model.result.Outcome
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
 /**
@@ -23,6 +30,7 @@ class CardioSessionViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val sessionManager: WorkoutSessionManager,
     tracker: CardioTrackerState,
+    exerciseRepository: ExerciseRepository,
 ) : ViewModel() {
 
     val sessionId: Long = savedStateHandle.get<Long>("sessionId") ?: 0L
@@ -30,7 +38,20 @@ class CardioSessionViewModel @Inject constructor(
     /** 路由里传的是 CardioActivity 的枚举名，避免中文名在不同页面里对不上 */
     val initialActivityKey: String = savedStateHandle.get<String>("activity").orEmpty()
 
+    /** 入口选中的**动作库动作名**；为空时退回采集档位自己的名字 */
+    val initialName: String = savedStateHandle.get<String>("name").orEmpty()
+
     val snapshot: StateFlow<CardioSnapshot> = tracker.snapshot
+
+    /**
+     * 动作库里的全部有氧动作（内置 9 条 + 用户自建的）。
+     *
+     * 有氧清单来自动作库而不是写死的枚举：用户自建一个有氧动作后，
+     * 这里立刻就能选到它，采集档位由 [resolveCardioActivity] 按名字与类型推出来。
+     */
+    val cardioExercises: StateFlow<List<Exercise>> = exerciseRepository
+        .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /**
      * 结束时把这次有氧写成一个动作，成绩按**运动类型的计量维度**落库：

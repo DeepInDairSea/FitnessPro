@@ -42,6 +42,7 @@
     <string name="today_completed_banner">完成训练！👊GOT IT！👍</string>
     <string name="today_completed_detail">%1$d 组 · 容量 %2$s kg · 时长 %3$d 分钟</string>
     <string name="today_day_summary_completed">已完成</string>
+    <string name="today_day_summary_actual">实际</string>
     <string name="today_freestyle_completed_title">自由训练</string>
     <string name="today_freestyle_completed_source">空手开练 · 已完成</string>
     <string name="today_freestyle_summary">%1$d 个动作 · %2$d 组 · 容量 %3$s kg · %4$d 分钟</string>

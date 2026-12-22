@@ -14,6 +14,7 @@ import com.fitnesspro.core.database.FitnessDatabase
 import com.fitnesspro.core.database.seed.ExerciseSeedImporter
 import com.fitnesspro.core.database.seed.ProgramPlanSeedImporter
 import com.fitnesspro.core.domain.reminder.WorkoutReminderScheduler
+import com.fitnesspro.core.domain.repository.PersonalRecordRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.crash.CrashLogInstaller
 import com.fitnesspro.feature.workout.timer.RestAlarmRecovery
@@ -22,6 +23,7 @@ import com.fitnesspro.feature.workout.timer.RestTtsAnnouncer
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -41,6 +43,7 @@ class FitnessProApplication : Application(), Configuration.Provider {
     @Inject lateinit var restAlarmRecovery: RestAlarmRecovery
     @Inject lateinit var settingsRepository: SettingsRepository
     @Inject lateinit var ttsAnnouncer: RestTtsAnnouncer
+    @Inject lateinit var personalRecordRepository: PersonalRecordRepository
 
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
@@ -58,6 +61,24 @@ class FitnessProApplication : Application(), Configuration.Provider {
 
         // 崩溃 handler 必须在其余初始化之前装好：之后的任何代码都可能崩
         crashLogInstaller.install()
+
+        // 记录本版本的安装时刻与打包时刻：版本号或打包时刻变化才覆盖，重复启动不改写。
+        // 打包时刻来自构建脚本写进 BuildConfig 的 BUILD_TIME_EPOCH_MS，
+        // 同一 APK 重装多少次都不变，是"这个版本什么时候发布"的可靠答案。
+        applicationScope.launch {
+            runCatching {
+                val code = BuildConfig.VERSION_CODE.toLong()
+                val buildTime = BuildConfig.BUILD_TIME_EPOCH_MS
+                val record = settingsRepository.appInstallRecord.firstOrNull()
+                if (record?.versionCode != code || record.buildTimeEpochMs != buildTime) {
+                    settingsRepository.recordAppInstall(
+                        versionCode = code,
+                        installedAtEpochMs = System.currentTimeMillis(),
+                        buildTimeEpochMs = buildTime,
+                    )
+                }
+            }.onFailure { timber.log.Timber.w(it, "记录版本安装时间失败") }
+        }
 
         configureImageLoader()
 
@@ -77,6 +98,9 @@ class FitnessProApplication : Application(), Configuration.Provider {
                 // 「上一组完成时写入的绝对结束时刻」把仍在进行的一轮休息重排回来。
                 // 已过期的不会补排，也不会在这里取消正在响的提示。
                 restAlarmRecovery.rescheduleFromDb()
+                // 纪录表只是缓存：历史导入/删组/旧版本遗留的错值在这里对账回真实最大值。
+                // 必须在种子导入之后（否则种子动作还没有历史，白跑一次）。
+                personalRecordRepository.rebuildAll()
             }.onFailure { Timber.w(it, "启动初始化失败（不影响使用）") }
         }
 

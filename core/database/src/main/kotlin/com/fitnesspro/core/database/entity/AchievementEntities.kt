@@ -67,6 +67,11 @@ data class BodyMeasurementEntity(
     val bmr: Double? = null,
     val source: String = "MANUAL",
     val notes: String? = null,
+    /**
+     * 测量时段（BodySlot 枚举名）。可空：历史行是 NULL，按 [com.fitnesspro.core.model.BodySlot.ANY] 处理。
+     * 不加 NOT NULL + DEFAULT，否则 Room 导出的 schema 与 ALTER TABLE 结果对不上会开库即崩。
+     */
+    val slot: String? = null,
 )
 
 /**

@@ -163,6 +163,30 @@ object AdvancedCalorieEstimator {
     }
 
     /**
+     * 时长类动作（有氧、计时平板支撑等）的单组消耗：**只用记录下来的时长 × 动作自己的 MET**。
+     *
+     * 为什么不能走 [estimateSet]：那套是给抗阻动作设计的，做功时长 = 次数 × 单次标准时长。
+     * 有氧动作在动作库里把「单次时长」标成 60 秒（当作一分钟一单位），
+     * 一旦这一组带了次数（跳绳 1000 次、或表单残留的预填值），做功时长就会被算成
+     * 1000 × 60 秒 = 16.7 小时，10 分钟慢跑能算出上千 kcal。
+     * 反过来若次数为 0，它又退回「距上次落库的墙钟间隔」，记录的时长被整个忽略。
+     *
+     * 有氧的生理消耗本来就只由「强度（MET）× 体重 × 时长」决定，与做了多少次无关。
+     */
+    fun estimateDurationSet(
+        metValue: Double?,
+        zone: IntensityZone,
+        profile: EstimatorProfile,
+        durationSeconds: Int,
+    ): EstimationResult {
+        val weight = profile.weightKg ?: DEFAULT_WEIGHT_KG
+        val minutes = durationSeconds.coerceIn(0, 36_000) / 60.0
+        val met = adjustMetByIntensity(metValue ?: TICKING_MET, zone)
+        val calories = met * weight * 3.5 / 200 * minutes
+        return EstimationResult(calories.coerceAtLeast(0.0), levelFor(profile), 0.0)
+    }
+
+    /**
      * 训练结束的 EPOC 追加（运动后过量氧耗）。
      *
      * EPOC 在生理上是"运动后恢复的额外消耗"，量级约为运动本身能耗的 5%~10%。
@@ -211,14 +235,18 @@ object AdvancedCalorieEstimator {
      * MET 取 Compendium 的"多种抗阻训练"档（3.5），力量/爆发区略高：
      * 这是手环与主流健身 App 常用的"总消耗"口径，数字会随训练时长线性增长。
      * 与做功模式互补：一个回答"做了多少功"，一个回答"在健身房待了多久"。
+     *
+     * [metOverride]：整场全是时长类动作（纯有氧会话）时传入动作自己的 MET。
+     * 否则 10 分钟慢跑会被按抗阻 3.5 估算，只有真实消耗的三分之一。
      */
     fun estimateSessionTotal(
         work: List<ExerciseWork>,
         weightKg: Double,
         minutes: Double,
+        metOverride: Double? = null,
     ): Double {
         if (minutes <= 0.0 || weightKg <= 0.0) return 0.0
-        val met = sessionMetFor(strongestZone(work))
+        val met = metOverride ?: sessionMetFor(strongestZone(work))
         return met * weightKg * 3.5 / 200 * minutes
     }
 

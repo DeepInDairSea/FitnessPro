@@ -173,7 +173,9 @@
     <string name="settings_local_first">训练数据仅保存在本机，不会上传到任何服务器</string>
 
     <!-- 关于 -->
-    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_version">版本 %1$s（%2$d）</string>
+    <string name="settings_build_time">发布时间 %1$s</string>
+    <string name="settings_installed_time">安装于 %1$s</string>
     <string name="settings_open_source">开源许可</string>
     <string name="settings_feedback">问题反馈</string>
 

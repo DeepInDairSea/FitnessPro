@@ -301,6 +301,19 @@ private val MIGRATION_16_17 = object : Migration(16, 17) {
     }
 }
 
+/**
+ * v17 → v18：身体数据按「早 / 晚」细分。
+ *
+ * 存量行 slot 为 NULL，读侧按 ANY（不分时段）处理，因此不需要回填。
+ * 与 v16_17 一致：可空列用 ALTER TABLE 且**不写 DEFAULT**，
+ * 否则 Room 导出的 schema 里 dflt_value 对不上，升级后开库即崩。
+ */
+private val MIGRATION_17_18 = object : Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE body_measurement ADD COLUMN slot TEXT")
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     // 迁移定义必须在 ALL_MIGRATIONS 之前（顶层属性按文件顺序初始化）
     MIGRATION_1_2,
@@ -319,4 +332,5 @@ val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_14_15,
     MIGRATION_15_16,
     MIGRATION_16_17,
+    MIGRATION_17_18,
 )

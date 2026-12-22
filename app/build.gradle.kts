@@ -17,13 +17,44 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// versionCode 单一真理源：app/version.properties。
+// 每次打 release 包自动 +1 并写回，避免"改了一堆东西忘了加版本号"导致
+// adb install -r 装不上（VERSION_CODE 没变）或覆盖后分不清是哪次改动。
+val versionPropertiesFile = file("version.properties")
+val versionProperties = Properties().apply {
+    if (versionPropertiesFile.exists()) {
+        versionPropertiesFile.inputStream().use { load(it) }
+    }
+}
+var currentVersionCode = (versionProperties.getProperty("versionCode") ?: "24").toInt()
+val buildsRelease = gradle.startParameter.taskNames.any { task ->
+    task.contains("assembleRelease") || task.contains("bundleRelease")
+}
+if (buildsRelease) {
+    currentVersionCode += 1
+    versionProperties.setProperty("versionCode", currentVersionCode.toString())
+    versionPropertiesFile.outputStream().use {
+        versionProperties.store(it, "Auto-incremented by app/build.gradle.kts")
+    }
+}
+
+// versionName 同样自动跟随：major.minor 手工维护（改架构时才动），补丁段 = versionCode。
+// 这样版本号与版本名永远一致，不会出现"版本名没变但包已经换了"的情况。
+val versionNamePrefix = versionProperties.getProperty("versionNamePrefix") ?: "0.2"
+val currentVersionName = "$versionNamePrefix.$currentVersionCode"
+
+// 打包时刻写进 BuildConfig。应用内展示的"发布时间"以它为准，
+// 比读安装时间更可靠：重装同一版本时安装时间会变，构建时间不会。
+val buildTimeEpochMs = System.currentTimeMillis()
+
 android {
     namespace = "com.fitnesspro"
 
     defaultConfig {
         applicationId = "com.fitnesspro"
-        versionCode = 15
-        versionName = "0.2.1"
+        versionCode = currentVersionCode
+        versionName = currentVersionName
+        buildConfigField("long", "BUILD_TIME_EPOCH_MS", "${buildTimeEpochMs}L")
     }
 
     val releaseSigning = if (keystorePropertiesFile.exists()) {

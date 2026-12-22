@@ -19,11 +19,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -173,6 +177,130 @@ fun TrendLineChart(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 按日历日期绘制的**竖向直方图**。
+ *
+ * 和 [TrendLineChart] 刻意做成不同形状：动作详情弹层里一眼要能分清
+ * "最大重量"和"训练容量"两张图，而不是两张长得一样的折线。
+ * 时间轴按 epochDay（本地日历日）等距排列，只取最近 [maxBars] 次训练，
+ * 中间的空白日期不画柱，避免一整屏里大部分是空槽。
+ */
+@Composable
+fun VerticalBarChart(
+    title: String,
+    /** epochDay → 数值；调用方保证已按日期升序 */
+    samples: List<Pair<Long, Float>>,
+    modifier: Modifier = Modifier,
+    color: Color = FitnessTheme.accent,
+    valueFormatter: (Float) -> String = { String.format("%.1f", it) },
+    dateFormatter: (Long) -> String = { "第 $it 天" },
+    emptyText: String = stringResource(R.string.common_empty_default),
+    maxBars: Int = 12,
+    /** 点某根柱子时回调它的 epochDay；null = 不可点 */
+    onBarClick: ((Long) -> Unit)? = null,
+    /** 当前选中的日期，柱子高亮 */
+    selectedDay: Long? = null,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(FitnessTheme.spacing.s))
+        val shown = samples.takeLast(maxBars)
+        if (shown.isEmpty()) {
+            Box(
+                Modifier.fillMaxWidth().height(96.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return@Column
+        }
+
+        val max = shown.maxOf { it.second }.coerceAtLeast(0.001f)
+        val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(118.dp)
+                .then(
+                    if (onBarClick == null) {
+                        Modifier
+                    } else {
+                        Modifier.pointerInput(shown) {
+                            detectTapGestures { offset ->
+                                val slot = size.width / shown.size
+                                val index = (offset.x / slot).toInt().coerceIn(0, shown.lastIndex)
+                                onBarClick(shown[index].first)
+                            }
+                        }
+                    },
+                ),
+        ) {
+            val slot = size.width / shown.size
+            val barWidth = (slot * 0.62f).coerceAtMost(28.dp.toPx()).coerceAtLeast(2.dp.toPx())
+            // 顶部留一行给"每根柱子头顶的数值"：用户要一眼看到当天举了多重、
+            // 做了多少容量，而不是再去读右边的峰值再自己换算
+            val labelSpace = 16.dp.toPx()
+            val plotHeight = size.height - labelSpace - 16.dp.toPx()
+            val labelPaint = android.graphics.Paint().apply {
+                // 用 setColor 而不是 color =：本函数的参数就叫 color，会遮蔽 Paint 的同名属性
+                setColor(labelColor.toArgbCompat())
+                textSize = 10.dp.toPx()
+                isAntiAlias = true
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            shown.forEachIndexed { index, (day, value) ->
+                val height = (value / max * plotHeight).coerceAtLeast(2.dp.toPx())
+                drawRoundRect(
+                    // 选中的那根保持原色，其余略微压暗，一眼看出点的是哪天
+                    color = if (selectedDay == null || selectedDay == day) {
+                        color
+                    } else {
+                        color.copy(alpha = 0.45f)
+                    },
+                    topLeft = Offset(
+                        index * slot + (slot - barWidth) / 2f,
+                        size.height - height,
+                    ),
+                    size = Size(barWidth, height),
+                    cornerRadius = CornerRadius(3.dp.toPx()),
+                )
+                // 柱太密就不标数字：挤在一起反而看不清，稀疏时才逐根标
+                val label = valueFormatter(value)
+                if (labelPaint.measureText(label) <= slot - 2.dp.toPx()) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        label,
+                        index * slot + slot / 2f,
+                        (size.height - height - 4.dp.toPx()).coerceAtLeast(labelSpace - 4f),
+                        labelPaint,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(FitnessTheme.spacing.xs))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                dateFormatter(shown.first().first),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "峰值 ${valueFormatter(max)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                dateFormatter(shown.last().first),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

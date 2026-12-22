@@ -11,8 +11,17 @@ enum class ExerciseType {
     /** 重量 + 次数，如卧推、深蹲 */
     WEIGHT_REPS,
 
-    /** 仅次数（自重动作），如引体向上、俯卧撑；容量 = (体重 + 附加重量) × 次数 */
+    /**
+     * 次数 + 自重/附加负重，如负重引体、俯卧撑。
+     * 容量 =（体重 + 附加重量）× 次数，训练页会显示「附加负重」输入框。
+     */
     REPS_ONLY,
+
+    /**
+     * 纯次数，如卷腹、仰卧起坐。
+     * 不显示任何重量输入框，容量按次数计（1 次 = 1 单位），不与体重相乘。
+     */
+    REPS_COUNT,
 
     /** 重量 + 时长，如负重平板支撑 */
     WEIGHT_TIME,
@@ -37,7 +46,12 @@ enum class ExerciseType {
 
     /** 是否需要输入次数 */
     val usesReps: Boolean
-        get() = this == WEIGHT_REPS || this == REPS_ONLY || this == REPS_TIME
+        get() = this == WEIGHT_REPS || this == REPS_ONLY || this == REPS_COUNT ||
+            this == REPS_TIME
+
+    /** 容量以「次数」而不是 kg 计，界面上要显示单位「次」 */
+    val countsRepsAsVolume: Boolean
+        get() = this == REPS_COUNT
 
     /** 是否需要输入时长 */
     val usesDuration: Boolean
@@ -206,6 +220,15 @@ enum class PrType {
 
     /** 最大估算 1RM */
     MAX_E1RM,
+
+    /** 有氧：单次最远距离（米） */
+    MAX_DISTANCE,
+
+    /** 有氧：单次最长时长（秒） */
+    MAX_DURATION,
+
+    /** 有氧：单次最高平均速度（米/秒） */
+    MAX_SPEED,
 }
 
 @Serializable

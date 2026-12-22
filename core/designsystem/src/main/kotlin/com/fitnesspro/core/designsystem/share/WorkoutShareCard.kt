@@ -98,11 +98,12 @@ object WorkoutShareCard {
         }
         canvas.drawText(titlePaint.fitText(summary.planName, width - left * 2), left, y, titlePaint)
         y += totalsOffset
-        val primaryTotals = listOf(
-            "时长" to formatDuration(summary.durationSeconds),
-            "容量" to formatVolume(summary.totalVolumeKg),
-            "消耗" to "${(summary.estimatedCalories ?: 0.0).toInt()} kcal",
-        )
+        val primaryTotals = buildList {
+            add("时长" to formatDuration(summary.durationSeconds))
+            add("容量" to formatVolume(summary.totalVolumeKg))
+            // 有氧只记录不估算：没有估算值就不印「0 kcal」，否则分享出去会被当成事实
+            summary.estimatedCalories?.let { add("消耗" to "${it.toInt()} kcal") }
+        }
         val secondaryTotals = listOf(
             "组数" to "${summary.totalSets}",
             "次数" to "${summary.totalReps}",
@@ -177,6 +178,22 @@ object WorkoutShareCard {
             summary.prs.take(4).forEach { pr ->
                 val prValue = when (pr.prType) {
                     com.fitnesspro.core.model.PrType.MAX_REPS -> "${pr.value.toInt()} 次"
+                    com.fitnesspro.core.model.PrType.MAX_DISTANCE ->
+                        "%.0f m".format(pr.value)
+                    com.fitnesspro.core.model.PrType.MAX_DURATION ->
+                        "${pr.value.toInt()} 秒"
+                    com.fitnesspro.core.model.PrType.MAX_SPEED ->
+                        "%.1f m/s".format(pr.value)
+                    // 容量必须带出构成，否则「1500 kg」和「1500 kg 的重量」分不清
+                    com.fitnesspro.core.model.PrType.MAX_VOLUME_SET -> {
+                        val total = UnitConversion.formatWeightFromKg(pr.value, weightUnit)
+                        val parts = pr.weightKg?.let { w ->
+                            pr.reps?.let { r ->
+                                "（${UnitConversion.formatWeightFromKg(w, weightUnit)} × $r 次）"
+                            }
+                        }.orEmpty()
+                        total + parts
+                    }
                     else -> UnitConversion.formatWeightFromKg(pr.value, weightUnit)
                 }
                 val prTypeName = context.getString(pr.prType.labelRes())

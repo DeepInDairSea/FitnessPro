@@ -34,8 +34,8 @@ data class CardioSnapshot(
     /** true = 距离由步数×步幅估算（室内无 GPS），不是实测轨迹 */
     val distanceIsEstimated: Boolean = false,
     /**
-     * 是否判定为「正在移动」。静止时为 false：HUD 不给配速、服务冻结步数，
-     * 避免原地站着时各项数字还在自己往上涨。
+     * 是否判定为「正在移动」。只影响配速等展示，不用于冻结步数 ——
+     * 散步时 GPS 出点很慢，用这个标志停计步会把正常走路的步数吞掉。
      */
     val isMoving: Boolean = false,
     /** 当前配速（秒/公里），由平滑后的瞬时速度反算；静止或速度过低时为 null */
@@ -104,6 +104,16 @@ object GeoMath {
  * @return 本次步数 与 应继续使用的基线
  */
 object StepCounter {
+    /**
+     * 一次传感器回调里最多接受多少步。
+     *
+     * `TYPE_STEP_COUNTER` 返回的是开机累计值，个别 ROM 会偶发吐出一个跳变的巨大值
+     * （或者传感器重置），直接相减就会把"一步"显示成几百步。超过这个上限一律
+     * 当成基线失效：本次记 0，把当前值当作新基线。正常散步/跑步即便传感器批量
+     * 上报，几秒内也远到不了这个数。
+     */
+    const val MAX_DELTA_PER_EVENT = 50
+
     fun delta(current: Float, baseline: Float?): Pair<Int, Float> {
         if (current < 0f || !current.isFinite()) return 0 to (baseline ?: 0f)
         val c = current.toLong()
@@ -111,8 +121,43 @@ object StepCounter {
         return when {
             b == null -> 0 to current
             c < b -> 0 to current
-            else -> (c - b).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() to baseline
+            c - b > MAX_DELTA_PER_EVENT -> 0 to current
+            else -> (c - b).toInt() to baseline
         }
+    }
+}
+
+/**
+ * 步数速率闸门。
+ *
+ * 单次增量上限（[StepCounter.MAX_DELTA_PER_EVENT]）挡不住另一种常见情况：
+ * 某些 ROM 把一大段累计值**分批**吐出来，每批都小于 50，逐次校验全部通过，
+ * 结果 27 秒记了 351 步（13 步/秒，生理上不可能）。这里再按时间窗口限总速率。
+ */
+class StepRateLimiter(
+    private val maxStepsPerSecond: Double = 3.5,
+    private val windowMs: Long = 1_000L,
+) {
+    private var windowStartMs = Long.MIN_VALUE
+    private var acceptedInWindow = 0
+
+    fun accept(delta: Int, nowElapsedMs: Long): Int {
+        if (delta <= 0) return 0
+        if (windowStartMs == Long.MIN_VALUE || nowElapsedMs - windowStartMs >= windowMs) {
+            windowStartMs = nowElapsedMs
+            acceptedInWindow = 0
+        }
+        // 窗口开头先给 1 秒额度：1Hz 的传感器一次就可能上报 1~3 步
+        val budget = (maxStepsPerSecond * (nowElapsedMs - windowStartMs + windowMs) / 1000.0)
+            .toInt() - acceptedInWindow
+        val allowed = delta.coerceAtMost(budget.coerceAtLeast(0))
+        acceptedInWindow += allowed
+        return allowed
+    }
+
+    fun reset() {
+        windowStartMs = Long.MIN_VALUE
+        acceptedInWindow = 0
     }
 }
 
@@ -136,20 +181,39 @@ object StepCounter {
  */
 class CardioAccumulator(
     private val activity: CardioActivity,
-    private val minDisplacementMeters: Double = 6.0,
-    private val maxAccuracyMeters: Float = 30f,
+    /**
+     * 停留半径下限。旧值 6m 配上 2×accuracy 的系数，在精度 5m 的手机上半径是 10m：
+     * 散步每秒才走 1.4m，要 8 秒才出圈，期间步数被误冻、距离被吞。
+     * 现在降到 4m，并改用「连续两点同向」确认来挡静止漂移（见 [pendingExit]）。
+     */
+    private val minDisplacementMeters: Double = 4.0,
+    /** 只拒掉离谱的精度值；高楼区 30–50m 很常见，一律拒会让距离直接是 0 */
+    private val maxAccuracyMeters: Float = 60f,
     private val minFixIntervalMs: Long = 900L,
-    private val stationaryAfterMs: Long = 8_000L,
-    /** 低于此速度视为没在动（0.6m/s ≈ 2.2km/h），慢走仍能通过 */
-    private val minMovingSpeedMps: Double = 0.6,
-    /** 半径 = max(最小位移, 该倍数 × 当前精度) */
-    private val accuracyRadiusFactor: Double = 2.0,
-    /** 判定静止多久后冻结步数，避免刚停下来就丢步 */
-    private val stepFreezeAfterMs: Long = 3_000L,
+    /** 多久没有新的有效位移认为已停下。散步低频出点，8 秒太短，配速会频繁变 null */
+    private val stationaryAfterMs: Long = 20_000L,
+    /** 0.35m/s ≈ 1.26km/h，比这还慢才当定位漂移；正常散步轻松通过 */
+    private val minMovingSpeedMps: Double = 0.35,
+    /** 半径 = max(最小位移, 该倍数 × 当前精度)。1.0 而不是 2.0，慢速才不会被吞 */
+    private val accuracyRadiusFactor: Double = 1.0,
     private val smoothingFactor: Double = 0.3,
 ) {
+    /** 最近 30 秒的「时刻 → 累计距离」，用于算稳定配速（不是单点的瞬时速度） */
+    private val paceWindow = ArrayDeque<Pair<Long, Double>>()
+
+    /** 第一次离开停留半径的点。要等下一个点同向确认才算真实移动，挡住 GPS 随机游走 */
+    private var pendingExit: GeoFix? = null
     /** 停留簇中心：静止期间不随漂移点移动 */
     private var clusterCenter: GeoFix? = null
+    /**
+     * 簇心建立的时刻。
+     *
+     * 速度必须按「离簇心已经过去了多久」算，不能按「距上一个定位点多久」算：
+     * 停留区里的点不会推动簇心，但会刷新 lastFixElapsedMs。用后者当分母，
+     * 一个以 3m/s 正常跑步的人在第 4 秒离簇 12m 时会算出 12m/s，被瞬移过滤
+     * 永远拒掉，距离永远停在 0；配速也会突然跳到荒唐的快。
+     */
+    private var clusterCenterElapsedMs = Long.MIN_VALUE
     /** 最近一次确认移动后的位置，用于 HUD 与单测观察 */
     private var anchor: GeoFix? = null
     private var lastFixElapsedMs = Long.MIN_VALUE
@@ -170,11 +234,13 @@ class CardioAccumulator(
         if (center == null) {
             // 第一个点只建立停留簇：从"上一次定位"到这里的位移不属于本次训练
             clusterCenter = fix
+            clusterCenterElapsedMs = fix.elapsedMs
             anchor = fix
             startedElapsedMs = fix.elapsedMs
             lastFixElapsedMs = fix.elapsedMs
             lastStationaryElapsedMs = fix.elapsedMs
             accuracyMeters = fix.accuracyMeters
+            paceWindow.addLast(fix.elapsedMs to 0.0)
             return false
         }
 
@@ -184,29 +250,39 @@ class CardioAccumulator(
 
         val radius = dwellRadius(fix)
         val leap = GeoMath.haversineMeters(center, fix)
-        val speedMps = leap * 1000.0 / dtMs
+        // dtMs 只用于"定位回调是否过于频繁"；算速度必须用簇心存在的时间。
+        // 停留区里的点不推动簇心但会刷新 lastFixElapsedMs，用后者当分母会让
+        // 离簇瞬间速度虚高，正常跑步被瞬移过滤器永久拒绝。
+        val centerAgeMs = fix.elapsedMs - clusterCenterElapsedMs
+        val speedMps = if (centerAgeMs > 0L) leap * 1000.0 / centerAgeMs else 0.0
 
-        if (leap < radius) {
-            // 仍在原地停留区：不计距离、不移动簇心，速度衰减到 0
+        if (leap < radius || speedMps > activity.maxPlausibleSpeedMps ||
+            speedMps < minMovingSpeedMps
+        ) {
+            pendingExit = null
             markStationary(fix)
             return false
         }
 
-        if (speedMps > activity.maxPlausibleSpeedMps) {
-            // 瞬移：既不计数也不推动簇心，否则一次坏点会把"原地"整个搬走
+        // **连续两点同向确认**：半径从 10m 缩到 ~5m 后，静止游走偶尔会有一个点冒出去。
+        // 真实行走方向稳定，第二个点必然同向；随机游走方向来回变，第二个点会反向。
+        // 这样既能让散步/慢跑正常出圈，又不会把原地抖动记成距离。
+        val first = pendingExit
+        if (first == null) {
+            pendingExit = fix
+            markStationary(fix)
+            return false
+        }
+        val dot = (first.latitude - center.latitude) * (fix.latitude - center.latitude) +
+            (first.longitude - center.longitude) * (fix.longitude - center.longitude)
+        if (dot <= 0.0) {
+            pendingExit = fix
             markStationary(fix)
             return false
         }
 
-        if (speedMps < minMovingSpeedMps) {
-            // 定位缓慢收敛（冷启动常见）而非真实移动：不计距离，
-            // 但簇心小幅跟随，避免几十秒后收敛完成时一次性计入一截假距离
-            clusterCenter = GeoMath.blend(center, fix, 0.15)
-            markStationary(fix)
-            return false
-        }
-
-        // 真实移动：只计「离开簇心」的这一段。途中那些抖动点从未进过累加器。
+        pendingExit = null
+        // 真实移动：计「从簇心到当前点」的净位移，中间被压掉的点不会重复累加
         totalDistanceMeters += leap
         smoothedSpeedMps = if (acceptedCount == 0) {
             speedMps
@@ -216,12 +292,22 @@ class CardioAccumulator(
         if (smoothedSpeedMps > maxSpeedMps) maxSpeedMps = smoothedSpeedMps
         acceptedCount++
         clusterCenter = fix
+        clusterCenterElapsedMs = fix.elapsedMs
         anchor = fix
         moving = true
         lastMoveElapsedMs = fix.elapsedMs
         lastStationaryElapsedMs = Long.MIN_VALUE
         accuracyMeters = minAccuracy(accuracyMeters, fix.accuracyMeters)
+        paceWindow.addLast(fix.elapsedMs to totalDistanceMeters)
+        trimPaceWindow(fix.elapsedMs)
         return true
+    }
+
+    private fun trimPaceWindow(nowElapsedMs: Long) {
+        val cutoff = nowElapsedMs - PACE_WINDOW_MS
+        while (paceWindow.isNotEmpty() && paceWindow.first().first < cutoff) {
+            paceWindow.removeFirst()
+        }
     }
 
     private fun markStationary(fix: GeoFix) {
@@ -232,39 +318,55 @@ class CardioAccumulator(
     }
 
     private fun dwellRadius(fix: GeoFix): Double =
-        maxOf(minDisplacementMeters, accuracyRadiusFactor * fix.accuracyMeters)
+        minOf(
+            MAX_DWELL_RADIUS_M,
+            maxOf(minDisplacementMeters, accuracyRadiusFactor * fix.accuracyMeters),
+        )
 
     /**
-     * 是否已经稳定判定为静止。服务层据此冻结步数增量：
-     * 硬件 `TYPE_STEP_COUNTER` 在手机放口袋里晃动也会加，原地站着不该涨步数。
+     * 是否长时间没有有效位移。
+     *
+     * 注意：这个判定**不再用于冻结步数**。散步时 GPS 每 5–8 秒才出一次有效位移，
+     * 用 GPS 判静止去冻步数会把正常走路的步数吞掉大半。步数冻结改由服务层按
+     * 「步传感器自己有没有新事件」判断（见 CardioTrackingService）。
      */
     fun isStationary(nowElapsedMs: Long): Boolean {
-        if (moving) return false
-        // 基准是「上次确认移动」或「本次开始」的时刻，不能是「上一个静止点」——
-        // 静止点每 1~2 秒就来一个，用它算出来的静止时长永远凑不满阈值。
         val reference = if (lastMoveElapsedMs != Long.MIN_VALUE) {
             lastMoveElapsedMs
         } else {
             startedElapsedMs
         }
         if (reference == Long.MIN_VALUE) return false
-        return nowElapsedMs - reference >= stepFreezeAfterMs
+        return nowElapsedMs - reference >= stationaryAfterMs
     }
 
     fun snapshot(elapsedMs: Long, steps: Int, nowElapsedMs: Long): CardioSnapshot {
         val stride = activity.strideMeters
-        val estimated = !activity.usesGps && acceptedCount == 0 && stride != null && steps > 0
-        val distance = if (estimated) steps * stride else totalDistanceMeters
+        val indoorEstimated =
+            !activity.usesGps && acceptedCount == 0 && stride != null && steps > 0
+        // 户外也照样会没信号（室内起步、楼宇遮挡、定位权限被拒）。
+        // 有步数却一直 0.00 km 比"估算值"更糟：宁可明确标注估算，也不要让人以为白练了。
+        val gpsFallback = activity.usesGps && stride != null && steps > 0 &&
+            totalDistanceMeters <= 0.0 && elapsedMs >= 10_000L
+        val estimated = indoorEstimated || gpsFallback
+        val distance = if (estimated && stride != null) steps * stride else totalDistanceMeters
         val avg = if (elapsedMs > 0) distance * 1000.0 / elapsedMs else 0.0
-        // 从未移动过时 lastMoveElapsedMs 是 Long.MIN_VALUE，直接相减会 Long 溢出；
-        // 显式判掉，也符合"还没动过就没有速度"的语义。
-        val stale = lastMoveElapsedMs == Long.MIN_VALUE ||
-            nowElapsedMs - lastMoveElapsedMs > stationaryAfterMs
-        // 户外看 GPS 是否在动；室内没有 GPS，只要有步数就认为在动（跑步机上确实在跑）
-        val effectiveMoving = if (activity.usesGps) moving && !stale else steps > 0
-        val currentSpeed = if (effectiveMoving) smoothedSpeedMps else 0.0
-        val currentPace = if (currentSpeed >= minMovingSpeedMps) {
-            (1000.0 / currentSpeed).toInt().takeIf { it in 60..1_800 }
+        // 用「距上次有效位移多久」而不是瞬时 moving 标志：散步时每秒都被判为
+        // 停留区（moving=false），但人确实一直在走，配速不该因此变 null。
+        val effectiveMoving = if (activity.usesGps) {
+            (lastMoveElapsedMs != Long.MIN_VALUE &&
+                nowElapsedMs - lastMoveElapsedMs <= stationaryAfterMs) || gpsFallback
+        } else {
+            steps > 0
+        }
+        val currentSpeed = when {
+            estimated && smoothedSpeedMps <= 0.0 -> avg
+            effectiveMoving -> smoothedSpeedMps
+            else -> 0.0
+        }
+        trimPaceWindow(nowElapsedMs)
+        val currentPace = if (effectiveMoving) {
+            stabilizedPaceSecPerKm(nowElapsedMs, currentSpeed)
         } else {
             null
         }
@@ -290,6 +392,37 @@ class CardioAccumulator(
 
     private fun minAccuracy(current: Float?, candidate: Float): Float =
         if (current == null || candidate < current) candidate else current
+
+    /**
+     * 用最近 30 秒窗口的「距离增量 ÷ 时间增量」算配速，而不是某个点反算的瞬时速度。
+     *
+     * 散步每 5–8 秒才有一个有效位移，单点速度忽高忽低甚至 null；窗口里累积了
+     * 几个点之后配速就稳定了，而且拐弯/停顿也不会让数字乱跳。
+     * 窗口还没攒够两个点时退回平滑速度，避免刚开始几十秒完全没配速。
+     */
+    private fun stabilizedPaceSecPerKm(nowElapsedMs: Long, fallbackSpeed: Double): Int? {
+        if (paceWindow.size >= 2) {
+            val first = paceWindow.first()
+            val last = paceWindow.last()
+            val dt = last.first - first.first
+            val dd = last.second - first.second
+            if (dt >= 5_000L && dd > 1.0) {
+                return (dt / 1000.0 / (dd / 1000.0)).toInt()
+                    .takeIf { it in 60..1_800 }
+            }
+        }
+        return if (fallbackSpeed >= minMovingSpeedMps) {
+            (1000.0 / fallbackSpeed).toInt().takeIf { it in 60..1_800 }
+        } else {
+            null
+        }
+    }
+
+    private companion object {
+        const val PACE_WINDOW_MS = 30_000L
+        /** 精度再差也不让停留半径无限变大 —— 否则散步要几分钟才出圈 */
+        const val MAX_DWELL_RADIUS_M = 15.0
+    }
 
     private fun isPlausible(fix: GeoFix): Boolean {
         if (!fix.latitude.isFinite() || !fix.longitude.isFinite()) return false

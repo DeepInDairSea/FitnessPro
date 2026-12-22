@@ -23,6 +23,48 @@ class PersonalRecordDetectorTest {
         reps = reps,
     )
 
+    @Test
+    fun `有氧组也能产生距离时长与速度纪录`() {
+        val cardio = SetRecord(
+            exerciseType = ExerciseType.DISTANCE_TIME,
+            status = SetStatus.COMPLETED,
+            distanceMeters = 5_000.0,
+            durationSeconds = 1_500,
+        )
+        val hits = detector.detect(cardio, bodyWeightKg = null, existing = emptyMap())
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        assertTrue(hits.any { it.prType == PrType.MAX_DISTANCE && it.value == 5_000.0 })
+        assertTrue(hits.any { it.prType == PrType.MAX_DURATION && it.value == 1_500.0 })
+        assertTrue(hits.any { it.prType == PrType.MAX_SPEED && it.value > 3.0 })
+
+        // 更短更慢的一次不该重复报纪录
+        val worse = cardio.copy(distanceMeters = 3_000.0, durationSeconds = 1_500)
+        val existing = hits.associate { it.prType to it.value }
+        assertFalse(
+            detector.detect(worse, null, existing)
+                .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                .any { it.prType == PrType.MAX_DISTANCE },
+        )
+    }
+
+    @Test
+    fun `次数纪录只看次数大小_不与重量捆绑`() {
+        val existing = mapOf(
+            PrType.MAX_WEIGHT to 40.0,
+            PrType.MAX_REPS to 8.0,
+        )
+        val hits = detector.detect(workingSet(30.0, 12), bodyWeightKg = 75.0, existing = existing)
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        assertTrue("12 > 8 就应该更新次数纪录", hits.any { it.prType == PrType.MAX_REPS })
+        assertFalse("30kg < 40kg 不该拿到最大重量纪录", hits.any { it.prType == PrType.MAX_WEIGHT })
+
+        // 反向：重量更大但次数更少，重量更新、次数不更新。两项独立比较，互不拼接。
+        val other = detector.detect(workingSet(50.0, 6), bodyWeightKg = 75.0, existing = existing)
+            .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+        assertTrue(other.any { it.prType == PrType.MAX_WEIGHT })
+        assertFalse(other.any { it.prType == PrType.MAX_REPS })
+    }
+
     // T10: 首次记录 —— 没有历史时应命中，且 previousValue 为 null
     @Test
     fun `first ever set hits all applicable records`() {
@@ -77,6 +119,7 @@ class PersonalRecordDetectorTest {
             PrType.MAX_WEIGHT to 100.0,
             PrType.MAX_E1RM to 120.0,
             PrType.MAX_VOLUME_SET to 900.0,
+            PrType.MAX_REPS to 10.0,
         )
         val hits = detector.detect(workingSet(80.0, 8), 75.0, existing)
         assertTrue(hits.isEmpty())

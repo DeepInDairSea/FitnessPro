@@ -524,14 +524,15 @@ fun WorkoutSummaryScreen(
                                 formatVolume(summary.totalVolumeKg),
                                 Modifier.weight(1f),
                             )
-                            SummaryMetric(
-                                stringResource(R.string.summary_calories),
-                                stringResource(
-                                    R.string.summary_calories_value,
-                                    (summary.estimatedCalories ?: 0.0).toInt(),
-                                ),
-                                Modifier.weight(1f),
-                            )
+                            // 有氧只记录不估算：整场没有任何可估的消耗时这一格直接不出现，
+                            // 显示「0 kcal」会被当成"这次训练没消耗"
+                            summary.estimatedCalories?.let { kcal ->
+                                SummaryMetric(
+                                    stringResource(R.string.summary_calories),
+                                    stringResource(R.string.summary_calories_value, kcal.toInt()),
+                                    Modifier.weight(1f),
+                                )
+                            }
                         }
                         Spacer(Modifier.height(FitnessTheme.spacing.s))
                         Row(Modifier.fillMaxWidth()) {
@@ -546,34 +547,37 @@ fun WorkoutSummaryScreen(
                                 Modifier.weight(1f),
                             )
                         }
-                        Spacer(Modifier.height(FitnessTheme.spacing.xs))
-                        // 口径标注：同样 300 kcal，做功口径和整场口径代表完全不同的含义
-                        Text(
-                            stringResource(
-                                if (summary.calorieMode == CalorieEstimationMode.SESSION) {
-                                    R.string.summary_calorie_mode_session
-                                } else {
-                                    R.string.summary_calorie_mode_work
-                                },
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        // 估算精度提示：让用户知道消耗数字的可信度，并引导完善身体资料
-                        summary.estimationLevel?.let { level ->
+                        // 口径标注与精度提示只在真的有估算值时出现（纯有氧训练两者都没有）
+                        if (summary.estimatedCalories != null) {
                             Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                            // 口径标注：同样 300 kcal，做功口径和整场口径代表完全不同的含义
                             Text(
                                 stringResource(
-                                    when (level) {
-                                        EstimationLevel.L1_MULTI_FACTOR -> R.string.summary_estimation_l1
-                                        EstimationLevel.L2_SIMPLIFIED -> R.string.summary_estimation_l2
-                                        EstimationLevel.L3_TV_ADJUSTED -> R.string.summary_estimation_l3
-                                        EstimationLevel.L4_WEIGHT_ONLY -> R.string.summary_estimation_l4
+                                    if (summary.calorieMode == CalorieEstimationMode.SESSION) {
+                                        R.string.summary_calorie_mode_session
+                                    } else {
+                                        R.string.summary_calorie_mode_work
                                     },
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            // 估算精度提示：让用户知道消耗数字的可信度，并引导完善身体资料
+                            summary.estimationLevel?.let { level ->
+                                Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                                Text(
+                                    stringResource(
+                                        when (level) {
+                                            EstimationLevel.L1_MULTI_FACTOR -> R.string.summary_estimation_l1
+                                            EstimationLevel.L2_SIMPLIFIED -> R.string.summary_estimation_l2
+                                            EstimationLevel.L3_TV_ADJUSTED -> R.string.summary_estimation_l3
+                                            EstimationLevel.L4_WEIGHT_ONLY -> R.string.summary_estimation_l4
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         if (summary.pausedSeconds > 0) {
                             Spacer(Modifier.height(FitnessTheme.spacing.xs))

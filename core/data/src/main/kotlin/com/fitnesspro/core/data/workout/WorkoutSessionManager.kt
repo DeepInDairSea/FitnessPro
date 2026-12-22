@@ -6,6 +6,7 @@ import com.fitnesspro.core.data.mapper.toEnum
 import com.fitnesspro.core.database.FitnessDatabase
 import com.fitnesspro.core.database.dao.ExerciseDao
 import com.fitnesspro.core.database.dao.PersonalRecordDao
+import com.fitnesspro.core.database.dao.PrSourceRow
 import com.fitnesspro.core.database.dao.PlanDao
 import com.fitnesspro.core.database.dao.WorkoutDao
 import com.fitnesspro.core.database.entity.ExerciseDefinitionEntity
@@ -15,6 +16,7 @@ import com.fitnesspro.core.database.entity.WorkoutSessionEntity
 import com.fitnesspro.core.database.entity.WorkoutSessionStateEntity
 import com.fitnesspro.core.database.entity.WorkoutSetEntity
 import com.fitnesspro.core.domain.calculator.PersonalRecordDetector
+import com.fitnesspro.core.domain.calculator.TrainingAdvisor
 import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.calculator.AdvancedCalorieEstimator
 import com.fitnesspro.core.domain.calculator.VolumeCalculator
@@ -266,9 +268,29 @@ class WorkoutSessionManager @Inject constructor(
     // ==================================================================
 
     /**
+     * 是否有氧动作（动作库里 primaryMuscle = CARDIO，含用户自建的）。
+     *
+     * 有氧**只做记录，不做卡路里估算**：同一个 MET 档位对不同体重 / 肌肉量 / 体脂的人
+     * 差出一倍，界面上再标"仅供参考"也仍然会被当成事实去对账。
+     */
+    private fun ExerciseDefinitionEntity?.isCardio(): Boolean =
+        this?.primaryMuscle == MuscleGroup.CARDIO.name
+
+    /** 本次会话里属于有氧的动作 id（按动作库定义判定，用户自建的有氧也算） */
+    private suspend fun cardioExerciseIds(sessionId: Long): Set<Long> {
+        val exercises = workoutDao.getExercises(sessionId)
+        val defIds = exercises.mapNotNull { it.exerciseDefinitionId }.distinct()
+        if (defIds.isEmpty()) return emptySet()
+        val cardioDefIds = exerciseDao.getByIds(defIds).filter { it.isCardio() }.map { it.id }.toSet()
+        return exercises.filter { it.exerciseDefinitionId in cardioDefIds }.map { it.id }.toSet()
+    }
+
+    /**
      * 汇总会话内各动作的完成工作量（结束训练时算 EPOC 用）。
      * 结合动作字典的能耗标定（基础 MET / 自重系数 / 器械效率 / 复合度 /
      * 节奏 / 强度区）；动作定义缺失（已删除/自定义无标定）时逐字段回落保守默认值。
+     *
+     * 有氧动作整条排除：它既没有做功量，也不参与消耗估算。
      */
     private suspend fun buildCalorieWork(
         sessionId: Long,
@@ -282,7 +304,9 @@ class WorkoutSessionManager @Inject constructor(
             exerciseDao.getByIds(defIds).associateBy { it.id }
         }
         return exercises.mapNotNull { ex ->
-            buildWorkForExercise(ex, defs[ex.exerciseDefinitionId], allSets)
+            val definition = defs[ex.exerciseDefinitionId]
+            if (definition.isCardio()) return@mapNotNull null
+            buildWorkForExercise(ex, definition, allSets)
         }
     }
 
@@ -390,6 +414,18 @@ class WorkoutSessionManager @Inject constructor(
         rpe = rpe,
         isPersonalRecord = isPersonalRecord,
         prType = prType?.let { raw -> PrType.entries.firstOrNull { it.name == raw } },
+    )
+
+    private fun PrSourceRow.toRecord(): SetRecord = SetRecord(
+        exerciseType = exerciseType.toEnum(ExerciseType.WEIGHT_REPS),
+        setType = setType.toEnum(SetType.NORMAL),
+        status = status.toEnum(SetStatus.COMPLETED),
+        weightKg = weightKg,
+        reps = reps,
+        durationSeconds = durationSeconds,
+        distanceMeters = distanceMeters,
+        leftReps = leftReps,
+        rightReps = rightReps,
     )
 
     private fun WorkoutSetEntity.toRecord(type: ExerciseType): SetRecord = SetRecord(
@@ -610,6 +646,13 @@ class WorkoutSessionManager @Inject constructor(
                 val session = workoutDao.getSession(exercise.sessionId)
                     ?: error("训练会话不存在")
 
+                // 表单可能带着不属于本类型的字段：处方预填的目标值、切换类型前的旧值。
+                // 距离 / 计时类动作不该存次数——它不参与任何统计，却会被卡路里估算
+                // 当成「次数 × 单次标准时长」，10 分钟慢跑因此算出上千 kcal。
+                val effectiveReps = input.reps?.takeIf { type.usesReps }
+                val effectiveLeftReps = input.leftReps?.takeIf { type.usesReps }
+                val effectiveRightReps = input.rightReps?.takeIf { type.usesReps }
+
                 val existingSet = workoutDao.getSets(exercise.id)
                     .firstOrNull { it.setIndex == input.setIndex }
 
@@ -618,16 +661,23 @@ class WorkoutSessionManager @Inject constructor(
                     setType = input.setType,
                     status = SetStatus.COMPLETED,
                     weightKg = weightKg,
-                    reps = input.reps,
+                    reps = effectiveReps,
                     durationSeconds = input.durationSeconds,
                     distanceMeters = input.distanceMeters,
-                    leftReps = input.leftReps,
-                    rightReps = input.rightReps,
+                    leftReps = effectiveLeftReps,
+                    rightReps = effectiveRightReps,
                     rpe = input.rpe,
                 )
 
                 // PR 判定必须在写入前进行，否则会拿"自己"跟"自己"比较
-                val hits = detectPrs(exercise, record, session, nowSettings.oneRmFormula)
+                val hits = detectPrs(
+                    exercise = exercise,
+                    record = record,
+                    session = session,
+                    oneRmFormula = nowSettings.oneRmFormula,
+                    type = type,
+                    excludeSetIndex = input.setIndex,
+                )
 
                 val entity = (existingSet ?: WorkoutSetEntity(
                     workoutExerciseId = exercise.id,
@@ -638,11 +688,11 @@ class WorkoutSessionManager @Inject constructor(
                     weightKg = weightKg,
                     displayWeight = input.weightInput,
                     displayUnit = effectiveUnit.name,
-                    reps = input.reps,
+                    reps = effectiveReps,
                     durationSeconds = input.durationSeconds,
                     distanceMeters = input.distanceMeters,
-                    leftReps = input.leftReps,
-                    rightReps = input.rightReps,
+                    leftReps = effectiveLeftReps,
+                    rightReps = effectiveRightReps,
                     rpe = input.rpe,
                     notes = input.notes,
                     completedAt = now,
@@ -684,6 +734,7 @@ class WorkoutSessionManager @Inject constructor(
                         value = hit.value,
                         reps = hit.reps,
                         previousValue = previous,
+                        weightKg = weightKg,
                     )
                 }
 
@@ -702,17 +753,36 @@ class WorkoutSessionManager @Inject constructor(
                 val activeSecondsNow = session.totalDurationSeconds + (session.activeSegmentStartedAt
                     ?.let { ((now - it) / 1000).toInt().coerceAtLeast(0) } ?: 0)
                 val setDurationSeconds = ((now - session.updatedAt) / 1000).toInt().coerceIn(3, 600)
-                val setReps = (input.reps ?: 0) + (input.leftReps ?: 0) + (input.rightReps ?: 0)
-                val setWork = buildWorkForSingleSet(
-                    exercise = exercise,
-                    definition = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) },
-                    weightKg = weightKg,
-                    reps = setReps,
-                )
-                val setResult = if (setWork != null) {
-                    AdvancedCalorieEstimator.estimateSet(setWork, buildEstimatorProfile(session), setDurationSeconds)
-                } else {
+                val setReps = (effectiveReps ?: 0) + (effectiveLeftReps ?: 0) + (effectiveRightReps ?: 0)
+                val definition = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) }
+                val setResult = if (definition.isCardio()) {
+                    // 有氧**只记录、不估算**：消耗取决于体重、肌肉量、体脂、心率与配速，
+                    // 一个 MET 档位套所有人必然错得离谱（同一速度，70kg 与 100kg 差一倍）。
+                    // 与其给一个看着精确的假数字，不如老实只记距离 / 时长 / 次数。
                     null
+                } else if (type.usesDuration) {
+                    // 计时类（平板支撑等）：只用记录下来的时长 × 动作自己的 MET。
+                    // 不能走抗阻那套「次数 × 单次标准时长」，否则会按次数把时长放大成小时级。
+                    AdvancedCalorieEstimator.estimateDurationSet(
+                        metValue = definition?.metValue,
+                        zone = definition?.intensityZone?.let { IntensityZone.fromNameOrNull(it) }
+                            ?: IntensityZone.ENDURANCE,
+                        profile = buildEstimatorProfile(session),
+                        durationSeconds = input.durationSeconds ?: setDurationSeconds,
+                    )
+                } else {
+                    buildWorkForSingleSet(
+                        exercise = exercise,
+                        definition = definition,
+                        weightKg = weightKg,
+                        reps = setReps,
+                    )?.let { work ->
+                        AdvancedCalorieEstimator.estimateSet(
+                            work,
+                            buildEstimatorProfile(session),
+                            setDurationSeconds,
+                        )
+                    }
                 }
                 workoutDao.updateSession(
                     session.copy(
@@ -836,6 +906,9 @@ class WorkoutSessionManager @Inject constructor(
 
     private fun unitFor(prType: PrType): String = when (prType) {
         PrType.MAX_REPS -> "reps"
+        PrType.MAX_DISTANCE -> "m"
+        PrType.MAX_DURATION -> "s"
+        PrType.MAX_SPEED -> "m/s"
         else -> "kg"
     }
 
@@ -844,19 +917,64 @@ class WorkoutSessionManager @Inject constructor(
         record: SetRecord,
         session: WorkoutSessionEntity,
         oneRmFormula: com.fitnesspro.core.model.OneRmFormula,
+        type: ExerciseType,
+        excludeSetIndex: Int?,
     ): List<Triple<PrType, PersonalRecordDetector.Result.Hit, Double?>> {
         val definitionId = exercise.exerciseDefinitionId ?: return emptyList()
-        val existing = prDao.getForExercise(definitionId)
-            .associate { it.prType.toEnum(PrType.MAX_WEIGHT) to it.value }
+        // 基线以**历史完成组**为唯一真理源回放，不直接信 personal_record 表。
+        //
+        // 旧实现读 PR 表：导入历史、单条删纪录、旧版本遗留的缺行/错行都会让它失真。
+        // 用户看到的就是「历史明明有 40kg×8，30kg×12 却弹新纪录」。
+        val baseline = mutableMapOf<PrType, Double>()
+        workoutDao.prSourceSets(definitionId).forEach { row ->
+            prDetector.detect(
+                set = row.toRecord(),
+                bodyWeightKg = row.bodyWeightKg ?: session.bodyWeightKgSnapshot,
+                existing = baseline,
+                oneRmFormula = oneRmFormula,
+            ).filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                .forEach { hit ->
+                    val current = baseline[hit.prType]
+                    if (current == null || hit.value > current) {
+                        baseline[hit.prType] = hit.value
+                    }
+                }
+        }
+
+        // **本次训练里已经完成的组同样必须进基线**。
+        //
+        // prSourceSets 只看已完成会话，所以正在进行的这场训练里前面几组不在基线里，
+        // 结果一个新动作的每一组都被判成"历史首次"，三组全挂奖杯。
+        // 排除正在写的这一组（改已完成的组时会和自己比）。
+        workoutDao.getSets(exercise.id)
+            .filter {
+                it.status == SetStatus.COMPLETED.name &&
+                    it.setType != SetType.WARMUP.name &&
+                    it.setIndex != excludeSetIndex
+            }
+            .forEach { entity ->
+                prDetector.detect(
+                    set = entity.toRecord(type),
+                    bodyWeightKg = session.bodyWeightKgSnapshot,
+                    existing = baseline,
+                    oneRmFormula = oneRmFormula,
+                ).filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                    .forEach { hit ->
+                        val current = baseline[hit.prType]
+                        if (current == null || hit.value > current) {
+                            baseline[hit.prType] = hit.value
+                        }
+                    }
+            }
 
         return prDetector.detect(
             set = record,
             bodyWeightKg = session.bodyWeightKgSnapshot,
-            existing = existing,
+            existing = baseline,
             oneRmFormula = oneRmFormula,
         )
             .filterIsInstance<PersonalRecordDetector.Result.Hit>()
-            .map { Triple(it.prType, it, existing[it.prType]) }
+            .map { Triple(it.prType, it, baseline[it.prType]) }
     }
 
     private fun buildSetHint(set: WorkoutSetEntity?, unit: WeightUnit): String {
@@ -881,6 +999,77 @@ class WorkoutSessionManager @Inject constructor(
             val set = workoutDao.getSet(workoutSetId) ?: error("组不存在")
             workoutDao.updateSet(set.copy(status = SetStatus.SKIPPED.name))
             advanceCursor(set.workoutExerciseId, set.setIndex)
+        }
+    }
+
+    /**
+     * 按正式组重量生成热身组，插在该动作的所有正式组之前。
+     *
+     * 热身是**同一动作较轻的组**，不是另一个动作：这样 PR、总量、历史纪录都按动作
+     * 聚合时天然排除热身组（见 [SetRecord.isWorking] / `includeWarmupInVolume`），
+     * 而且百分比能直接从这次的正式重量推导，不用用户另建一条动作再手动填重量。
+     *
+     * 已记录的组一律不动；只把待完成组往后挪，并同步光标，避免"热身后高亮错组"。
+     *
+     * @return 生成的热身组数量
+     */
+    suspend fun generateWarmupSetsForExercise(
+        workoutExerciseId: Long,
+        workingWeightKg: Double,
+        template: List<Pair<Double, Int>> = TrainingAdvisor.DEFAULT_WARMUP_TEMPLATE,
+    ): Outcome<Int> = runCatchingOutcomeSuspend {
+        require(workingWeightKg > 20.0) { "正式组重量需大于 20 kg，才能按百分比生成热身组" }
+        require(template.isNotEmpty() && template.size <= 6) { "热身组数量需在 1–6 之间" }
+        writeMutex.withLock {
+            val exercise = workoutDao.getExercise(workoutExerciseId)
+                ?: error("训练动作不存在")
+            val steps = TrainingAdvisor.generateWarmupSets(
+                workingWeightKg = workingWeightKg,
+                template = template,
+            )
+            require(steps.isNotEmpty()) { "这个重量还不需要单独热身" }
+            val session = workoutDao.getSession(exercise.sessionId)
+                ?: error("训练不存在")
+
+            database.withTransaction {
+                val sets = workoutDao.getSets(workoutExerciseId).sortedBy { it.setIndex }
+                val loggedCount = sets.count { it.status != SetStatus.PENDING.name }
+                // 唯一索引 (workoutExerciseId, setIndex)：从后往前挪才不会撞号
+                sets.filter { it.status == SetStatus.PENDING.name }
+                    .sortedByDescending { it.setIndex }
+                    .forEach { workoutDao.updateSetIndex(it.id, it.setIndex + steps.size) }
+
+                steps.forEachIndexed { offset, step ->
+                    workoutDao.insertSet(
+                        WorkoutSetEntity(
+                            workoutExerciseId = workoutExerciseId,
+                            setIndex = loggedCount + offset,
+                            setType = SetType.WARMUP.name,
+                            status = SetStatus.PENDING.name,
+                            targetReps = step.reps.toString(),
+                            targetWeightKg = step.weightKg,
+                        )
+                    )
+                }
+
+                // 光标原本指向的那组已经后移 n 位，跟着挪过去，否则会高亮到热身组上
+                val exercisePos = workoutDao.getExercises(session.id)
+                    .sortedBy { it.orderIndex }
+                    .indexOfFirst { it.id == workoutExerciseId }
+                workoutDao.getState(session.id)?.let { state ->
+                    if (exercisePos >= 0 && state.currentExerciseIndex == exercisePos &&
+                        state.currentSetIndex >= loggedCount
+                    ) {
+                        workoutDao.upsertState(
+                            state.copy(
+                                currentSetIndex = state.currentSetIndex + steps.size,
+                                updatedAt = time.nowEpochMs(),
+                            )
+                        )
+                    }
+                }
+            }
+            steps.size
         }
     }
 
@@ -1031,18 +1220,34 @@ class WorkoutSessionManager @Inject constructor(
 
                     val definition = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) }
                     val reps = (target.reps ?: 0) + (target.leftReps ?: 0) + (target.rightReps ?: 0)
-                    val removedCalories = buildWorkForSingleSet(
-                        exercise = exercise,
-                        definition = definition,
-                        weightKg = target.weightKg,
-                        reps = reps,
-                    )?.let { work ->
-                        AdvancedCalorieEstimator.estimateSet(
-                            work = work,
+                    // 必须与 logSet 同一套口径，否则撤销会减掉一个和当初加进去时不同的数字
+                    val removedCalories = if (definition.isCardio()) {
+                        // 有氧从来不估算，撤销时也就没有可减的消耗
+                        0.0
+                    } else if (
+                        exercise.typeSnapshot.toEnum(ExerciseType.WEIGHT_REPS).usesDuration
+                    ) {
+                        AdvancedCalorieEstimator.estimateDurationSet(
+                            metValue = definition?.metValue,
+                            zone = definition?.intensityZone?.let { IntensityZone.fromNameOrNull(it) }
+                                ?: IntensityZone.ENDURANCE,
                             profile = buildEstimatorProfile(session),
-                            actualSetDurationSeconds = 0,
+                            durationSeconds = target.durationSeconds ?: 0,
                         ).calories
-                    } ?: 0.0
+                    } else {
+                        buildWorkForSingleSet(
+                            exercise = exercise,
+                            definition = definition,
+                            weightKg = target.weightKg,
+                            reps = reps,
+                        )?.let { work ->
+                            AdvancedCalorieEstimator.estimateSet(
+                                work = work,
+                                profile = buildEstimatorProfile(session),
+                                actualSetDurationSeconds = 0,
+                            ).calories
+                        } ?: 0.0
+                    }
 
                     // 汇总按剩余组重算，避免"容量/次数只减了部分"的错位
                     val allSets = workoutDao.allSets(session.id)
@@ -1099,6 +1304,10 @@ class WorkoutSessionManager @Inject constructor(
         val state = workoutDao.getState(session.id) ?: return
         val endsAt = state.restTimerEndsAtEpochMs ?: return
         if (state.restTimerPausedRemainingMs != null) return
+        // 正在休息的是另一个动作时不能挪它的倒计时：否则编辑 A 的休息，
+        // B 的闹铃会突然提前/延后，看起来就像"闹铃随机响"。
+        val restingOn = state.restExerciseName.orEmpty()
+        if (restingOn.isNotBlank() && restingOn != exercise.nameSnapshot) return
         val deltaMs = (newRestSeconds - oldRestSeconds) * 1000L
         if (deltaMs == 0L) return
         val newEndsAt = (endsAt + deltaMs).coerceAtLeast(time.nowEpochMs())
@@ -1796,6 +2005,62 @@ class WorkoutSessionManager @Inject constructor(
         }
     }
 
+    /**
+     * 手动开始这一动作的组间休息。
+     *
+     * 自动计时关掉、或该动作休息秒数是 0（有氧种子默认是 0、用户也可能设成 0）时，
+     * 用户仍应能主动启动提醒 —— 否则表现就是"这个动作没有闹铃"。
+     * 0 秒时用全局默认休息时长：按了"休息"却什么都没发生是最糟的体验。
+     *
+     * @return 实际采用的休息秒数，供 UI 提示
+     */
+    suspend fun startManualRest(workoutExerciseId: Long): Outcome<Int> =
+        runCatchingOutcomeSuspend {
+            writeMutex.withLock {
+                val now = time.nowEpochMs()
+                val exercise = workoutDao.getExercise(workoutExerciseId)
+                    ?: error("训练动作不存在")
+                val session = workoutDao.getSession(exercise.sessionId)
+                    ?: error("训练不存在")
+                val settingsSnapshot = settings.current()
+                val unit = exercise.weightUnit?.toEnum(WeightUnit.KG)
+                    ?: settingsSnapshot.weightUnit
+                val nextSet = workoutDao.getSets(workoutExerciseId)
+                    .firstOrNull {
+                        it.status == SetStatus.PENDING.name &&
+                            it.setType == SetType.NORMAL.name
+                    }
+                val seconds = exercise.restSeconds.takeIf { it > 0 }
+                    ?: settingsSnapshot.defaultRestSeconds.coerceAtLeast(1)
+                val endsAt = now + seconds * 1000L
+                val hint = buildSetHint(nextSet, unit)
+
+                // 没有 state 行也要建一行：自由训练/老会话可能还没有任何光标状态，
+                // 这时手动点"开始休息"必须能正常工作，而不是静默丢掉计时。
+                val state = workoutDao.getState(session.id)
+                    ?: WorkoutSessionStateEntity(sessionId = session.id, updatedAt = now)
+                workoutDao.upsertState(
+                    state.copy(
+                        restTimerEndsAtEpochMs = endsAt,
+                        restTimerPlannedSeconds = seconds,
+                        restTimerPausedRemainingMs = null,
+                        restExerciseName = exercise.nameSnapshot,
+                        restNextSetHint = hint,
+                        updatedAt = now,
+                    )
+                )
+                restTimerGateway.start(
+                    RestState.Running(
+                        endsAtEpochMs = endsAt,
+                        plannedSeconds = seconds,
+                        exerciseName = exercise.nameSnapshot,
+                        nextSetHint = hint,
+                    )
+                )
+                seconds
+            }
+        }
+
     private suspend fun clearRestState(sessionId: Long) {
         workoutDao.clearRestTimer(sessionId, time.nowEpochMs())
     }
@@ -1970,16 +2235,30 @@ class WorkoutSessionManager @Inject constructor(
                     val weight = session.bodyWeightKgSnapshot
                         ?: buildEstimatorProfile(session).weightKg
                     val accrued = session.estimatedCalories ?: 0.0
-                    val calories = if (nowSettings.calorieEstimationMode == CalorieEstimationMode.SESSION) {
+                    // 有氧**只记录、不估算**：整场里它的时长必须从"整场口径"里扣掉，
+                    // 否则等于变着法子又给有氧估了一次。纯有氧会话直接不给数字（null）。
+                    val cardioIds = cardioExerciseIds(sessionId)
+                    val cardioSeconds = completed
+                        .filter { it.workoutExerciseId in cardioIds }
+                        .sumOf { it.durationSeconds ?: 0 }
+                    val hasResistance = completed.any { it.workoutExerciseId !in cardioIds }
+                    val calories: Double? = if (!hasResistance) {
+                        null
+                    } else if (nowSettings.calorieEstimationMode == CalorieEstimationMode.SESSION) {
                         // 整场口径：总时长（含组间休息）× 抗阻 MET。
                         // 不再追加 EPOC —— 整场 MET 已经包含恢复期，再追加就是重复计入。
                         // 与实时跳字保持一致的兜底体重：缺身体数据时也按整场口径算，
                         // 不能悄悄回落到"做功累计"，否则总结页标注的整场口径与实际数字不符
+                        // 整场全是计时类动作（平板支撑等）时改用动作自己的 MET。
+                        val durationOnly = completed.all {
+                            typeByExercise[it.workoutExerciseId]?.usesDuration == true
+                        }
                         AdvancedCalorieEstimator
                             .estimateSessionTotal(
                                 work = work,
                                 weightKg = weight ?: AdvancedCalorieEstimator.DEFAULT_WEIGHT_KG,
-                                minutes = duration / 60.0,
+                                minutes = (duration - cardioSeconds).coerceAtLeast(0) / 60.0,
+                                metOverride = if (durationOnly) work.maxOfOrNull { it.metValue } else null,
                             )
                             .takeIf { it > 0.0 } ?: accrued
                     } else {
@@ -1987,7 +2266,7 @@ class WorkoutSessionManager @Inject constructor(
                         accrued + AdvancedCalorieEstimator.estimateEPOCFor(
                             work = work,
                             weightKg = weight ?: 0.0,
-                            minutes = duration / 60.0,
+                            minutes = (duration - cardioSeconds).coerceAtLeast(0) / 60.0,
                             exerciseCalories = accrued,
                         )
                     }
@@ -2022,6 +2301,15 @@ class WorkoutSessionManager @Inject constructor(
                     session.planId?.let { planDao.touchLastPerformed(it, now, now) }
                     workoutDao.deleteState(sessionId)
 
+                    // 会话已置为 COMPLETED，此刻才具备完整的 PR 来源组。
+                    // 对账后再读 prDao：总结页的「个人纪录」与纪录页显示同一份真实值，
+                    // 不会出现"刚才提示了新纪录，纪录页却还是旧数字"的错位。
+                    if (status == SessionStatus.COMPLETED) {
+                        exercises.mapNotNull { it.exerciseDefinitionId }
+                            .distinct()
+                            .forEach { id -> personalRecordRepository.rebuildForExercise(id) }
+                    }
+
                     val prHits = prDao.getBySession(sessionId).mapNotNull { row ->
                         val prType = PrType.entries.firstOrNull { it.name == row.prType }
                             ?: return@mapNotNull null
@@ -2034,6 +2322,7 @@ class WorkoutSessionManager @Inject constructor(
                             prType = prType,
                             value = row.value,
                             reps = row.reps,
+                            weightKg = row.weightKg,
                         )
                     }
 
@@ -2093,16 +2382,29 @@ class WorkoutSessionManager @Inject constructor(
      */
     suspend fun setSessionBodyWeight(sessionId: Long, weightKg: Double): Outcome<Unit> =
         runCatchingOutcomeSuspend {
+            val normalized = weightKg.coerceIn(20.0, 300.0)
             writeMutex.withLock {
                 database.withTransaction {
                     val session = workoutDao.getSession(sessionId) ?: error("会话不存在")
                     workoutDao.updateSession(
                         session.copy(
-                            bodyWeightKgSnapshot = weightKg.coerceIn(20.0, 300.0),
+                            bodyWeightKgSnapshot = normalized,
                             updatedAt = time.nowEpochMs(),
                         )
                     )
                 }
+                // 本次体重同时写入身体记录：自重动作的容量/PR 都读这条长期数据，
+                // 只改会话快照会导致「训练里改了体重，身体页却还是旧的」。
+                // 与身体页一致按当天 upsert（同一天视为修正，不是新增一条）。
+                bodyRepository.upsertByDay(
+                    com.fitnesspro.core.model.BodyMeasurement(
+                        id = 0L,
+                        epochDay = time.todayEpochDay(),
+                        recordedAt = time.nowEpochMs(),
+                        weightKg = normalized,
+                        source = com.fitnesspro.core.model.DataSource.MANUAL,
+                    ),
+                )
             }
         }
 
@@ -2146,7 +2448,10 @@ class WorkoutSessionManager @Inject constructor(
             // 否则分享卡会出现两行同名动作、组数被拆散显示"0 组 · 0 kg"
             .map { entity ->
                 val sets = workoutDao.getSets(entity.id)
-                    .filter { it.status == SetStatus.COMPLETED.name }
+                    .filter {
+                        it.status == SetStatus.COMPLETED.name &&
+                            it.setType != SetType.WARMUP.name
+                    }
                 entity to sets
             }
             .groupBy({ it.first.nameSnapshot }) { it.second }
@@ -2158,8 +2463,16 @@ class WorkoutSessionManager @Inject constructor(
                     // 自重动作按 0 重量计，容量口径与训练页一致（体重折算在统计页做）
                     weight * reps + (set.distanceMeters ?: 0.0)
                 }
-                val bestWeight = sets.mapNotNull { it.weightKg }.maxOrNull()
-                val bestReps = sets.mapNotNull { it.reps }.maxOrNull()
+                // 「最好 X kg × Y 次」的 X 和 Y 必须来自同一组。
+                // 以前分别取 MAX(weight) 和 MAX(reps)，60×8 与 70×3 会被拼成 70×8，
+                // 一个本次训练根本没做过的组合。
+                val bestSet = sets.maxWithOrNull(
+                    compareBy<com.fitnesspro.core.database.entity.WorkoutSetEntity> {
+                        it.weightKg ?: -1.0
+                    }.thenBy { it.reps ?: 0 }
+                )
+                val bestWeight = bestSet?.weightKg
+                val bestReps = bestSet?.reps
                 val bestDistance = sets.mapNotNull { it.distanceMeters }.maxOrNull()
                 SummaryExercise(
                     name = name,

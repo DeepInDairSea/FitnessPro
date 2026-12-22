@@ -45,6 +45,17 @@ data class ExerciseTrendRow(
     val maxEstimatedOneRmKg: Double?,
 )
 
+/** 某一天某动作的某一组（柱状图点击后展开用） */
+data class ExerciseDaySetRow(
+    val setId: Long,
+    val weightKg: Double?,
+    val reps: Int?,
+    val leftReps: Int?,
+    val rightReps: Int?,
+    val durationSeconds: Int?,
+    val distanceMeters: Double?,
+)
+
 @Dao
 interface StatsDao {
 
@@ -169,6 +180,36 @@ interface StatsDao {
         """
     )
     suspend fun exerciseTrend(exerciseDefinitionId: Long): List<ExerciseTrendRow>
+
+    /**
+     * 某一天该动作实际完成的各组明细。
+     *
+     * epochDay 的算法必须与 [exerciseTrend] 完全一致（都是 `startedAt / 86400000`），
+     * 否则点柱子查出来的会是另一天的数据。
+     */
+    @Query(
+        """
+        SELECT ws.id AS setId,
+               ws.weightKg AS weightKg,
+               ws.reps AS reps,
+               ws.leftReps AS leftReps,
+               ws.rightReps AS rightReps,
+               ws.durationSeconds AS durationSeconds,
+               ws.distanceMeters AS distanceMeters
+        FROM workout_set ws
+        JOIN workout_exercise we ON ws.workoutExerciseId = we.id
+        JOIN workout_session s ON we.sessionId = s.id
+        WHERE we.exerciseDefinitionId = :exerciseDefinitionId
+          AND s.status = 'COMPLETED' AND s.isDeleted = 0
+          AND ws.status = 'COMPLETED' AND ws.setType != 'WARMUP'
+          AND (s.startedAt / 86400000) = :epochDay
+        ORDER BY ws.completedAt ASC, ws.id ASC
+        """
+    )
+    suspend fun exerciseSetsOnDay(
+        exerciseDefinitionId: Long,
+        epochDay: Long,
+    ): List<ExerciseDaySetRow>
 
     /** 概览：区间内的训练次数与容量 */
     @Query(

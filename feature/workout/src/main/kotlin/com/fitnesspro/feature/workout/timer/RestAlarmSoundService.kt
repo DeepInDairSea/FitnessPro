@@ -91,6 +91,13 @@ class RestAlarmSoundService : Service() {
             ACTION_SCHEDULE -> return schedule(intent)
         }
 
+        // 广播兜底会在服务已经在响铃时再拉起一次（无 action）。这时绝不能重开：
+        // 否则会把刚响起来的铃声掐掉再从头播，表现为"响到一半停了又响"。
+        if (playing) {
+            Timber.d("广播到点时服务已在响铃，忽略重复触发")
+            return START_NOT_STICKY
+        }
+
         // 重复闹钟 / 用户快速连做两组：先把上一轮的所有协程与播放收干净再开新一轮，
         // 否则旧的 timeoutJob 会在新一轮刚开始时把铃声掐掉，浮层也会闪一下消失。
         cancelJobs()
@@ -227,6 +234,17 @@ class RestAlarmSoundService : Service() {
             stopRinging()
             return
         }
+
+        // **主路径必须自己声明"正在提示"**。
+        //
+        // 以前只有广播兜底路径（RestAlarmReceiver.playAlertFallback）调 begin()，
+        // 服务自计时这条主路径一直漏掉：isAlerting 保持 false，
+        //  → 下面的 stopSignalJob 一收集到 false 就立刻 stopRinging() 掐掉铃声；
+        //  → 震动循环条件 isAlerting=false，一次都不震；
+        //  → TTS 的 isAlerting 判断也直接跳过。
+        // 哪一轮由服务自计时先到点、哪一轮由广播先到点，就决定了"这组响不响"，
+        // 这正是用户看到的"有时有闹铃和振动，有时没有"。
+        if (!alertController.isAlerting.value) alertController.begin()
 
         awaitingSpeech = current.restTtsEnabled && ttsText.isNotBlank()
 

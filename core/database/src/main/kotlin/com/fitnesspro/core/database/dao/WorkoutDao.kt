@@ -78,6 +78,14 @@ data class CompletedSessionDayRow(
 @Dao
 interface WorkoutDao {
 
+    /**
+     * 动作改名后同步历史会话里的动作名称快照。
+     * 已完成组/重量/时间一概不动，只改显示名，历史成绩不会被改名污染。
+     */
+    @Query("UPDATE workout_exercise SET nameSnapshot = :name WHERE exerciseDefinitionId = :exerciseId")
+    suspend fun renameExerciseSnapshots(exerciseId: Long, name: String)
+
+
     // ------------------------------------------------------------------
     // 会话
     // ------------------------------------------------------------------
@@ -485,15 +493,37 @@ interface WorkoutDao {
     suspend fun definitionIdsOfSession(sessionId: Long): List<Long>
 
     /**
-     * 全部动作的最佳记录（动作库列表用）。
-     * 只统计已完成训练里的完成组，热身组不算；SQLite 不做窗口函数，按列各取最大值。
+     * 全部动作的最佳记录（动作库列表、纪录页用）。
+     * 只统计已完成训练里的完成组，热身组不算。
+     *
+     * **bestWeightKg 和 bestReps 必须来自同一组**：早先这里对两列各取 MAX，
+     * 于是「70kg×3」和「60kg×8」会被拼成「最好 70kg×8」，一个从未做过的组合。
+     * 现在用相关子查询按重量降序、次数降序选出唯一的那一组，两个值都从它取。
      */
     @Query(
         """
         SELECT we.exerciseDefinitionId AS exerciseDefinitionId,
                COALESCE(ed.name, '') AS exerciseName,
-               MAX(ws.weightKg) AS bestWeightKg,
-               MAX(ws.reps) AS bestReps,
+               (SELECT ws2.weightKg
+                  FROM workout_set ws2
+                  JOIN workout_exercise we2 ON ws2.workoutExerciseId = we2.id
+                  JOIN workout_session s2 ON we2.sessionId = s2.id
+                 WHERE we2.exerciseDefinitionId = we.exerciseDefinitionId
+                   AND ws2.status = 'COMPLETED' AND ws2.setType != 'WARMUP'
+                   AND s2.status = 'COMPLETED' AND s2.isDeleted = 0
+                 ORDER BY ws2.weightKg DESC, ws2.reps DESC,
+                          ws2.distanceMeters DESC, ws2.durationSeconds DESC
+                 LIMIT 1) AS bestWeightKg,
+               (SELECT ws3.reps
+                  FROM workout_set ws3
+                  JOIN workout_exercise we3 ON ws3.workoutExerciseId = we3.id
+                  JOIN workout_session s3 ON we3.sessionId = s3.id
+                 WHERE we3.exerciseDefinitionId = we.exerciseDefinitionId
+                   AND ws3.status = 'COMPLETED' AND ws3.setType != 'WARMUP'
+                   AND s3.status = 'COMPLETED' AND s3.isDeleted = 0
+                 ORDER BY ws3.weightKg DESC, ws3.reps DESC,
+                          ws3.distanceMeters DESC, ws3.durationSeconds DESC
+                 LIMIT 1) AS bestReps,
                MAX(IFNULL(ws.weightKg, 0) * IFNULL(ws.reps, 0)) AS bestVolumeKg,
                MAX(ws.distanceMeters) AS bestDistanceMeters,
                MAX(ws.durationSeconds) AS bestDurationSeconds,

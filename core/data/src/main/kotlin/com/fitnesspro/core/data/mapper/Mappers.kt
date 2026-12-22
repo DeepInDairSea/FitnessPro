@@ -22,9 +22,12 @@ import com.fitnesspro.core.domain.repository.VolumePoint
 import com.fitnesspro.core.database.dao.DayCountRow
 import com.fitnesspro.core.database.dao.ExerciseFrequencyRow
 import com.fitnesspro.core.database.dao.ExerciseTrendRow
+import com.fitnesspro.core.database.dao.ExerciseDaySetRow
+import com.fitnesspro.core.domain.repository.ExerciseDaySet
 import com.fitnesspro.core.database.dao.MuscleVolumeRow
 import com.fitnesspro.core.database.dao.VolumeBucketRow
 import com.fitnesspro.core.model.BodyMeasurement
+import com.fitnesspro.core.model.BodySlot
 import com.fitnesspro.core.model.DataSource
 import com.fitnesspro.core.model.Equipment
 import com.fitnesspro.core.model.Exercise
@@ -332,6 +335,7 @@ fun BodyMeasurementEntity.toDomain(): BodyMeasurement = BodyMeasurement(
     bmr = bmr,
     source = source.toEnum(DataSource.MANUAL),
     notes = notes,
+    slot = slot?.toEnum(BodySlot.ANY) ?: BodySlot.ANY,
 )
 
 // ---------------------------------------------------------------------------
@@ -367,6 +371,16 @@ fun ExerciseTrendRow.toDomain(): ExerciseTrendPoint = ExerciseTrendPoint(
     estimatedOneRmKg = maxEstimatedOneRmKg,
     volumeKg = volumeKg,
     totalReps = totalReps,
+)
+
+fun ExerciseDaySetRow.toDomain(): ExerciseDaySet = ExerciseDaySet(
+    setId = setId,
+    weightKg = weightKg,
+    reps = reps,
+    leftReps = leftReps,
+    rightReps = rightReps,
+    durationSeconds = durationSeconds,
+    distanceMeters = distanceMeters,
 )
 
 internal fun displayUnitOrDefault(unit: String?): WeightUnit =

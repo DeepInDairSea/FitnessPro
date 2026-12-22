@@ -2,6 +2,19 @@ package com.fitnesspro.core.model
 
 import kotlinx.serialization.Serializable
 
+/**
+ * 一天内的测量时段。
+ *
+ * 体重在一天内能差 1–2kg，早晚分开记录后互不覆盖，趋势图才有意义。
+ * [ANY] 是历史数据的默认值（当时没有区分时段）。
+ */
+@Serializable
+enum class BodySlot {
+    MORNING,
+    EVENING,
+    ANY,
+}
+
 /** 身体数据记录。体重是必填项，其余可选 */
 @Serializable
 data class BodyMeasurement(
@@ -9,6 +22,8 @@ data class BodyMeasurement(
     /** 日期语义，避免跨时区/夏令时错位 */
     val epochDay: Long,
     val recordedAt: Long,
+    /** 测量时段：同一天早/晚各一条，互不覆盖 */
+    val slot: BodySlot = BodySlot.ANY,
     val weightKg: Double? = null,
     val bodyFatPercent: Double? = null,
     val muscleMassKg: Double? = null,

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
@@ -72,6 +73,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -117,16 +119,21 @@ import com.fitnesspro.core.designsystem.theme.LocalFitnessAccent
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.feature.workout.timer.RestAlarmRecovery
 import com.fitnesspro.feature.workout.cardio.CardioTrackerState
+import com.fitnesspro.feature.workout.cardio.resolveCardioActivity
 import com.fitnesspro.feature.workout.timer.RestAlertController
 import com.fitnesspro.feature.workout.voice.WorkoutVoiceCoach
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
 import com.fitnesspro.core.domain.repository.ExerciseRepository
 import com.fitnesspro.core.domain.repository.SettingsRepository
+import com.fitnesspro.core.domain.repository.StatsRepository
+import com.fitnesspro.core.domain.repository.ExerciseDaySet
 import com.fitnesspro.core.designsystem.labelRes
 import com.fitnesspro.core.model.ActiveExercise
 import com.fitnesspro.core.model.CardioActivity
 import com.fitnesspro.core.model.Exercise
+import com.fitnesspro.core.model.ExerciseFilter
 import com.fitnesspro.core.model.ExerciseRole
+import com.fitnesspro.core.model.ExerciseTrendPoint
 import com.fitnesspro.core.model.MuscleGroup
 import com.fitnesspro.core.model.ActiveSet
 import com.fitnesspro.core.model.ActiveWorkout
@@ -193,6 +200,8 @@ data class WorkoutUiState(
     val loadSuggestions: Map<Long, TrainingAdvisor.LoadSuggestion> = emptyMap(),
     /** 写入失败的提示（目前主要是"结束训练"失败）。非空时用 Snackbar 展示 */
     val errorMessage: String? = null,
+    /** 操作结果提示（热身组生成成功/失败等），与 errorMessage 共用 Snackbar */
+    val userMessage: String? = null,
     /** 正在结束训练：禁用按钮防连点，避免提交两次 */
     val isFinishing: Boolean = false,
     /**
@@ -209,6 +218,7 @@ class WorkoutViewModel @Inject constructor(
     private val sessionManager: WorkoutSessionManager,
     private val settings: SettingsRepository,
     private val exerciseRepository: ExerciseRepository,
+    private val statsRepository: StatsRepository,
     private val navResultBus: NavResultBus,
     private val alertController: RestAlertController,
     private val alarmRecovery: RestAlarmRecovery,
@@ -227,6 +237,7 @@ class WorkoutViewModel @Inject constructor(
     private data class TransientState(
         val celebration: PrCelebration? = null,
         val errorMessage: String? = null,
+        val userMessage: String? = null,
         val isFinishing: Boolean = false,
     )
 
@@ -236,15 +247,62 @@ class WorkoutViewModel @Inject constructor(
     private val detailExercise = MutableStateFlow<Exercise?>(null)
     val detailExerciseState: StateFlow<Exercise?> = detailExercise.asStateFlow()
 
+    /**
+     * 「+ 有氧」的清单：动作库里 primaryMuscle = 有氧 的全部动作（内置 9 条 + 用户自建）。
+     * 不再写死 CardioActivity 枚举 —— 自建一个有氧动作后这里立刻就能选到。
+     */
+    val cardioExercisesState: StateFlow<List<Exercise>> = exerciseRepository
+        .observeFiltered(ExerciseFilter(muscle = MuscleGroup.CARDIO))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 动作详情里的两张历史柱状图数据：按天聚合，打开弹层时查一次 */
+    private val detailTrend = MutableStateFlow<List<ExerciseTrendPoint>>(emptyList())
+    val detailTrendState: StateFlow<List<ExerciseTrendPoint>> = detailTrend.asStateFlow()
+
+    /** 柱状图当前选中的日期与当天各组明细 */
+    private val selectedTrendDay = MutableStateFlow<Long?>(null)
+    val selectedTrendDayState: StateFlow<Long?> = selectedTrendDay.asStateFlow()
+    private val trendDaySets = MutableStateFlow<List<ExerciseDaySet>>(emptyList())
+    val trendDaySetsState: StateFlow<List<ExerciseDaySet>> = trendDaySets.asStateFlow()
+
     fun openExerciseDetail(definitionId: Long?) {
         val id = definitionId ?: return
         viewModelScope.launch {
             detailExercise.value = exerciseRepository.getExercise(id)
+            detailTrend.value = runCatching { statsRepository.exerciseTrend(id) }
+                .getOrDefault(emptyList())
+            selectedTrendDay.value = null
+            trendDaySets.value = emptyList()
         }
     }
 
     fun closeExerciseDetail() {
         detailExercise.value = null
+        detailTrend.value = emptyList()
+        selectedTrendDay.value = null
+        trendDaySets.value = emptyList()
+    }
+
+    /** 柱状图点某一天：查当天实际完成的各组（0 次的记录不返回） */
+    fun onSelectTrendDay(epochDay: Long) {
+        val id = detailExercise.value?.id ?: return
+        selectedTrendDay.value = epochDay
+        viewModelScope.launch {
+            trendDaySets.value = runCatching {
+                statsRepository.exerciseSetsOnDay(id, epochDay)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** 训练中改名：仓库会同步计划/历史的名称快照，历史成绩本身不动 */
+    fun onRenameExercise(newName: String) {
+        val current = detailExercise.value ?: return
+        viewModelScope.launch {
+            val outcome = exerciseRepository.updateExercise(current.copy(name = newName))
+            if (outcome is Outcome.Success) {
+                detailExercise.value = current.copy(name = newName)
+            }
+        }
     }
 
     /**
@@ -276,7 +334,10 @@ class WorkoutViewModel @Inject constructor(
                     )
                 }
                 .distinctUntilChanged()
-                .collect { alarmRecovery.rescheduleFromDb() }
+                // 通知冷启动进训练页时这条流会同步跑到 collect：数据库/闹钟权限
+                // 的任何异常都必须在这里吞掉。未捕获的协程异常会直接杀进程，
+                // 表现就是"点状态栏通知一闪就退"。Application 里同样的调用已有 runCatching。
+                .collect { runCatching { alarmRecovery.rescheduleFromDb() } }
         }
 
         // 语音教练的光标观察器刻意放在下面第二个 init 块里：它要读 uiState，
@@ -330,9 +391,13 @@ class WorkoutViewModel @Inject constructor(
             settings = userSettings,
             celebration = transientState.celebration,
             errorMessage = transientState.errorMessage,
+            userMessage = transientState.userMessage,
             isFinishing = transientState.isFinishing,
             isAlerting = isAlerting,
-            loadSuggestions = active?.let { suggestLoads(it, userSettings.weightUnit) }.orEmpty(),
+            // 历史数据里可能有缺字段的旧组；建议值算不出来不该让整页崩掉
+            loadSuggestions = active?.let {
+                runCatching { suggestLoads(it, userSettings.weightUnit) }.getOrDefault(emptyMap())
+            }.orEmpty(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WorkoutUiState())
 
@@ -347,7 +412,8 @@ class WorkoutViewModel @Inject constructor(
     init {
         // 进训练页就把 TTS 引擎初始化好：休息通常几十秒后才到点，足够引擎 ready。
         // 冷启动后第一句提示才创建引擎会晚 1~3 秒，是「响铃/语音有延迟」的来源之一。
-        voiceCoach.warmUp()
+        // TTS 引擎在部分 ROM / 无语音资源设备上会抛异常，不能让它带崩训练页
+        runCatching { voiceCoach.warmUp() }
 
         viewModelScope.launch {
             var lastExerciseIndex = -1
@@ -436,8 +502,10 @@ class WorkoutViewModel @Inject constructor(
         // 输入值的单位必须与卡片上显示的单位一致：动作被临时切成磅时，
         // 填 110 要按 110 lb 存，而不是 110 kg
         val unit = exercise.weightUnit ?: uiState.value.settings.weightUnit
-        val weight = weightInput.toDoubleOrNull()
         val type = exercise.exercise.type
+        // 纯次数动作没有重量输入框；即便状态里残留了切换类型前的旧值也不能落库，
+        // 否则「卷腹 30 次」会被写成「30kg × 30 次」。
+        val weight = weightInput.toDoubleOrNull()?.takeIf { type.usesWeight }
 
         // 有氧采集正在进行且就是本动作时，实测值优先于手填：
         // 用户可能忘了点「结束并填入」，直接按了「完成这组」，不能让这一组记成空。
@@ -458,11 +526,14 @@ class WorkoutViewModel @Inject constructor(
                     setType = set.setType,
                     weightInput = weight,
                     unit = unit,
-                    reps = repsInput.toIntOrNull(),
+                    // 次数同理按类型收口：距离 / 计时类动作的输入框不显示次数，
+                    // 但状态里可能残留处方预填值（如有氧默认目标 1800），照单全收会
+                    // 既污染统计，又把卡路里估算带偏（次数 × 单次时长被当成做功时长）。
+                    reps = repsInput.toIntOrNull()?.takeIf { type.usesReps },
                     durationSeconds = measuredDuration,
                     distanceMeters = measuredDistance,
-                    leftReps = leftInput.toIntOrNull(),
-                    rightReps = rightInput.toIntOrNull(),
+                    leftReps = leftInput.toIntOrNull()?.takeIf { type.usesReps },
+                    rightReps = rightInput.toIntOrNull()?.takeIf { type.usesReps },
                     rpe = if (uiState.value.settings.showRpe) rpeInput.toDoubleOrNull() else null,
                 )
             )) {
@@ -567,6 +638,44 @@ class WorkoutViewModel @Inject constructor(
         launchLogged { sessionManager.setExerciseRest(exerciseId, seconds) }
     }
 
+    /** 手动开始该动作的组间休息（0 秒休息 / 关了自动计时也能用） */
+    fun onStartRest(exerciseId: Long) {
+        launchLogged { sessionManager.startManualRest(exerciseId) }
+    }
+
+    /**
+     * 生成热身组。[workingWeightKg] 为空时用该动作的历史最好成绩/计划目标兜底，
+     * 不能像以前那样直接 return —— 练过一组后输入框会被清空，点菜单就"没反应"。
+     */
+    fun onGenerateWarmup(
+        exerciseId: Long,
+        workingWeightKg: Double?,
+        template: List<Pair<Double, Int>>,
+    ) {
+        if (workingWeightKg == null || workingWeightKg <= 20.0) {
+            transient.update {
+                it.copy(userMessage = "请先填写（或选出）大于 20 kg 的正式组重量")
+            }
+            return
+        }
+        viewModelScope.launch {
+            when (
+                val outcome = sessionManager.generateWarmupSetsForExercise(
+                    exerciseId,
+                    workingWeightKg,
+                    template,
+                )
+            ) {
+                is Outcome.Success -> transient.update {
+                    it.copy(userMessage = "已生成 ${outcome.data} 组热身组（不计入容量与 PR）")
+                }
+                is Outcome.Failure -> transient.update {
+                    it.copy(userMessage = "生成热身组失败，请检查重量与组数")
+                }
+            }
+        }
+    }
+
     /**
      * 「快速调整」组数 / 目标次数 / 组间休息。
      * persist = false 只改本次；true 额外记一条动作级预设，仍不改计划与动作库。
@@ -653,6 +762,10 @@ class WorkoutViewModel @Inject constructor(
         transient.update { it.copy(errorMessage = null) }
     }
 
+    fun onConsumeUserMessage() {
+        transient.update { it.copy(userMessage = null) }
+    }
+
     /** 不保存进度：彻底丢弃本次会话后离开。失败留在原地（与 onFinish 同一条原则） */
     fun onDiscard(onDone: () -> Unit) {
         if (transient.value.isFinishing) return
@@ -704,7 +817,7 @@ fun WorkoutScreen(
      * 训练中加有氧最顺手的路径是「选一种运动 → 直接开始记录 → 结束写回本次训练」，
      * 这样距离/配速/时长都是实测的，不用手填。
      */
-    onOpenCardio: (String) -> Unit = {},
+    onOpenCardio: (activityKey: String, exerciseName: String) -> Unit = { _, _ -> },
     viewModel: WorkoutViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -714,6 +827,8 @@ fun WorkoutScreen(
     var showBodyWeightDialog by remember { mutableStateOf(false) }
     /** 顶栏「+ 有氧」的下拉菜单是否展开 */
     var cardioMenuOpen by remember { mutableStateOf(false) }
+    // 有氧清单来自动作库（内置 9 条 + 用户自建），不是写死的枚举
+    val cardioExercises by viewModel.cardioExercisesState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // 完成一个动作的祝贺文案（在组合里取好，LaunchedEffect 里不能用 stringResource）
     val completedToast = stringResource(R.string.workout_exercise_done)
@@ -723,6 +838,11 @@ fun WorkoutScreen(
         val message = state.errorMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.onConsumeError()
+    }
+    LaunchedEffect(state.userMessage) {
+        val message = state.userMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.onConsumeUserMessage()
     }
 
     // 精确闹钟权限：Android 13+ 默认不授予，没开时息屏/进程被杀后的兜底闹钟会不准。
@@ -800,12 +920,15 @@ fun WorkoutScreen(
                             expanded = cardioMenuOpen,
                             onDismissRequest = { cardioMenuOpen = false },
                         ) {
-                            CardioActivity.entries.forEach { option ->
+                            cardioExercises.forEach { option ->
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(option.labelRes())) },
+                                    text = { Text(option.name) },
                                     onClick = {
                                         cardioMenuOpen = false
-                                        onOpenCardio(option.name)
+                                        onOpenCardio(
+                                            resolveCardioActivity(option.name, option.type).name,
+                                            option.name,
+                                        )
                                     },
                                 )
                             }
@@ -1036,6 +1159,10 @@ fun WorkoutScreen(
                                     onSetBodyWeight = { showBodyWeightDialog = true },
                                     bodyWeightKg = workout.bodyWeightKg,
                                     onSetRest = { seconds -> viewModel.onSetExerciseRest(exercise.id, seconds) },
+                                    onStartRest = { viewModel.onStartRest(exercise.id) },
+                                    onGenerateWarmup = { kg, template ->
+                                        viewModel.onGenerateWarmup(exercise.id, kg, template)
+                                    },
                                 onSetWeightUnit = { unit ->
                                     viewModel.onSetExerciseWeightUnit(exercise.id, unit)
                                 },
@@ -1174,10 +1301,19 @@ fun WorkoutScreen(
 
     // 动作详情弹层：点动作名称打开，训练间隙查要领不用离开训练页
     val detailExercise by viewModel.detailExerciseState.collectAsStateWithLifecycle()
+    val detailTrend by viewModel.detailTrendState.collectAsStateWithLifecycle()
+    val selectedTrendDay by viewModel.selectedTrendDayState.collectAsStateWithLifecycle()
+    val trendDaySets by viewModel.trendDaySetsState.collectAsStateWithLifecycle()
     ExerciseDetailSheet(
         exercise = detailExercise,
         onDismiss = viewModel::closeExerciseDetail,
         onPlayMedia = onPlayMedia,
+        trend = detailTrend,
+        onRename = viewModel::onRenameExercise,
+        onSelectDay = viewModel::onSelectTrendDay,
+        selectedDay = selectedTrendDay,
+        daySets = trendDaySets,
+        weightUnit = state.settings.weightUnit,
     )
 }
 
@@ -1387,7 +1523,14 @@ private fun displayCalories(
     workout: ActiveWorkout,
     elapsedSeconds: Int,
     mode: CalorieEstimationMode,
-): Double {
+): Double? {
+    val accrued = workout.estimatedCalories ?: 0.0
+    // 有氧**只记录、不估算**：当前动作是有氧时不跳字；
+    // 整场到现在还没有任何估算值（纯有氧训练）就返回 null，界面显示「—」而不是 0 kcal。
+    val current = workout.exercises.getOrNull(workout.currentExerciseIndex)
+    if (current?.exercise?.primaryMuscle == MuscleGroup.CARDIO) {
+        return accrued.takeIf { it > 0.0 }
+    }
     // 整场口径：数字就是"总时长 × MET"，与结束时的计算结果同口径
     if (mode == CalorieEstimationMode.SESSION) {
         return AdvancedCalorieEstimator.estimateSessionTicking(
@@ -1395,7 +1538,6 @@ private fun displayCalories(
             elapsedSeconds = elapsedSeconds,
         )
     }
-    val accrued = workout.estimatedCalories ?: 0.0
     // 组间休息不跳字：休息时没有做功，跳字只会让数字在休息期间虚涨
     val tickSeconds = if (workout.rest is RestState.Running) {
         0
@@ -1437,10 +1579,9 @@ private fun WorkoutHeader(
                 )
                 MetricColumn(
                     label = stringResource(R.string.workout_calories),
-                    value = stringResource(
-                        R.string.workout_calories_value,
-                        displayCalories(workout, elapsedSeconds, calorieMode).toInt(),
-                    ),
+                    value = displayCalories(workout, elapsedSeconds, calorieMode)
+                        ?.let { stringResource(R.string.workout_calories_value, it.toInt()) }
+                        ?: stringResource(R.string.workout_calories_not_estimated),
                 )
                 MetricColumn(
                     label = stringResource(R.string.workout_title),
@@ -1505,6 +1646,10 @@ private fun ExerciseWorkoutCard(
     onSetBodyWeight: () -> Unit = {},
     bodyWeightKg: Double? = null,
     onSetRest: (Int) -> Unit = {},
+    /** 手动开始组间休息 */
+    onStartRest: () -> Unit = {},
+    /** 按正式组重量生成热身组：重量 + 用户自定义的百分比/次数模板 */
+    onGenerateWarmup: (Double?, List<Pair<Double, Int>>) -> Unit = { _, _ -> },
     /** 切换本次训练里这个动作的重量单位；null = 跟随全局设置 */
     onSetWeightUnit: (WeightUnit?) -> Unit = {},
     onDeleteExercise: () -> Unit = {},
@@ -1523,6 +1668,7 @@ private fun ExerciseWorkoutCard(
     var showMoreActions by remember { mutableStateOf(false) }
     var showRestDialog by remember { mutableStateOf(false) }
     var showQuickEditDialog by remember { mutableStateOf(false) }
+    var showWarmupDialog by remember { mutableStateOf(false) }
     var showNotesDialog by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
     var showDeleteExerciseDialog by remember { mutableStateOf(false) }
@@ -1741,7 +1887,12 @@ private fun ExerciseWorkoutCard(
             // 所以之前的 50kg 在磅下会显示成 110.23 lb，切回来又是 50。
             if (expanded && exercise.exercise.type.usesWeight) {
                 Spacer(Modifier.height(FitnessTheme.spacing.xs))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         stringResource(R.string.workout_weight_unit),
                         style = MaterialTheme.typography.labelSmall,
@@ -1765,6 +1916,18 @@ private fun ExerciseWorkoutCard(
                         onClick = { onSetWeightUnit(WeightUnit.LB) },
                         label = { Text(stringResource(DesignSystemR.string.unit_lb)) },
                     )
+                    // 历史最大重量一键回填：不用翻纪录页找数字、也不用凭记忆重输。
+                    // 只改输入框，不自动改写任何已记录的成绩（PRD FR-14）。
+                    exercise.bestWeightKg?.takeIf { it > 0.0 }?.let { best ->
+                        val bestText = formatWeightNumberFromKg(best, unit)
+                        Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                        androidx.compose.material3.AssistChip(
+                            onClick = { weightInput = bestText },
+                            label = {
+                                Text(stringResource(R.string.workout_use_max_record, bestText))
+                            },
+                        )
+                    }
                 }
             }
 
@@ -2004,6 +2167,20 @@ private fun ExerciseWorkoutCard(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_generate_warmup)) },
+                        onClick = {
+                            showMoreActions = false
+                            showWarmupDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workout_start_rest)) },
+                        onClick = {
+                            showMoreActions = false
+                            onStartRest()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text(stringResource(R.string.workout_edit_rest)) },
                         onClick = {
                             showMoreActions = false
@@ -2070,6 +2247,22 @@ private fun ExerciseWorkoutCard(
                 onClearQuickEditPref()
             },
             onDismiss = { showQuickEditDialog = false },
+        )
+    }
+
+    if (showWarmupDialog) {
+        // 输入框可能已被清空（记录一组后会重置）：回落顺序 历史最好 → 已完成组实际重量 → 计划目标
+        val inputKg = weightInput.toDoubleOrNull()?.let { UnitConversion.toKg(it, unit) }
+        val fallbackKg = exercise.bestWeightKg
+            ?: exercise.sets.asReversed().firstOrNull { it.weightKg != null }?.weightKg
+            ?: exercise.sets.firstOrNull { it.targetWeightKg != null }?.targetWeightKg
+        WarmupTemplateDialog(
+            workingWeightKg = inputKg ?: fallbackKg,
+            onConfirm = { template ->
+                showWarmupDialog = false
+                onGenerateWarmup(inputKg ?: fallbackKg, template)
+            },
+            onDismiss = { showWarmupDialog = false },
         )
     }
 
@@ -2326,6 +2519,157 @@ private fun ExerciseNotesDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(text.takeIf { it.isNotBlank() }) }) {
+                Text(stringResource(DesignSystemR.string.common_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(DesignSystemR.string.common_cancel))
+            }
+        },
+    )
+}
+
+/**
+ * 热身组模板编辑器的一组。
+ *
+ * **必须保存原始文本而不是 Int**：输入框每敲一个字都会回调，若立刻转 Int 再写回，
+ * 清空时会显示 0，接着输入 5 就变成 50；而且无法输入过程中的中间态。
+ * 只有校验/生成时才解析成数字。
+ */
+private data class WarmupRow(val percentText: String, val repsText: String)
+
+/**
+ * 热身组自定义：组数、每组的重量百分比和次数都能改，不再固定 40/60/80 三组。
+ *
+ * 提示里的正式重量优先取输入框；练过一组后输入框被清空时，回落到历史最好成绩
+ * 或计划目标 —— 否则用户点"生成热身组"会什么都没发生。
+ */
+@Composable
+private fun WarmupTemplateDialog(
+    workingWeightKg: Double?,
+    onConfirm: (List<Pair<Double, Int>>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // 必须是 SnapshotStateList：普通 MutableList 的下标赋值不会触发重组，
+    // 用户改百分比/次数时界面会看起来"没反应"。
+    val rows = remember {
+        mutableStateListOf<WarmupRow>(
+            *TrainingAdvisor.DEFAULT_WARMUP_TEMPLATE
+                .map { (percent, reps) ->
+                    WarmupRow((percent * 100).toInt().toString(), reps.toString())
+                }
+                .toTypedArray(),
+        )
+    }
+    // 只在解析成功时生成模板；空输入框不会被当成 0，也不会误生成 0 次的热身组
+    val template = rows.mapNotNull { row ->
+        val percent = row.percentText.toIntOrNull()
+        val reps = row.repsText.toIntOrNull()
+        if (percent != null && reps != null) percent / 100.0 to reps else null
+    }
+    val valid = rows.isNotEmpty() && rows.size <= 6 &&
+        template.size == rows.size &&
+        template.all { (percent, reps) -> percent * 100 in 10.0..100.0 && reps in 1..30 } &&
+        (workingWeightKg ?: 0.0) > 20.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.workout_warmup_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringResource(
+                        R.string.workout_warmup_hint,
+                        workingWeightKg?.let { String.format("%.1f", it) } ?: "—",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                Row(horizontalArrangement = Arrangement.spacedBy(FitnessTheme.spacing.xs)) {
+                    listOf(
+                        stringResource(R.string.workout_warmup_preset_classic) to
+                            listOf(
+                                WarmupRow("40", "8"),
+                                WarmupRow("60", "5"),
+                                WarmupRow("80", "3"),
+                            ),
+                        stringResource(R.string.workout_warmup_preset_short) to
+                            listOf(WarmupRow("50", "5"), WarmupRow("75", "3")),
+                        stringResource(R.string.workout_warmup_preset_light) to
+                            listOf(
+                                WarmupRow("30", "10"),
+                                WarmupRow("50", "8"),
+                                WarmupRow("70", "5"),
+                                WarmupRow("85", "3"),
+                            ),
+                    ).forEach { (label, preset) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = rows == preset,
+                            onClick = {
+                                rows.clear()
+                                rows.addAll(preset)
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(FitnessTheme.spacing.s))
+                rows.forEachIndexed { index, row ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = row.percentText,
+                            onValueChange = { raw ->
+                                rows[index] = row.copy(
+                                    percentText = raw.filter { it.isDigit() }.take(3),
+                                )
+                            },
+                            label = { Text(stringResource(R.string.workout_warmup_percent)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(FitnessTheme.spacing.xs))
+                        androidx.compose.material3.OutlinedTextField(
+                            value = row.repsText,
+                            onValueChange = { raw ->
+                                rows[index] = row.copy(
+                                    repsText = raw.filter { it.isDigit() }.take(3),
+                                )
+                            },
+                            label = { Text(stringResource(R.string.workout_warmup_reps)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { rows.removeAt(index) }) {
+                            Text(stringResource(R.string.workout_warmup_remove))
+                        }
+                    }
+                    Spacer(Modifier.height(FitnessTheme.spacing.xs))
+                }
+                TextButton(
+                    onClick = { rows.add(WarmupRow("70", "3")) },
+                    enabled = rows.size < 6,
+                ) {
+                    Text(stringResource(R.string.workout_warmup_add))
+                }
+                if (workingWeightKg != null && workingWeightKg > 20.0 &&
+                    template.isNotEmpty() && template.size == rows.size
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.workout_warmup_preview,
+                            TrainingAdvisor.generateWarmupSets(workingWeightKg, template = template)
+                                .joinToString { "${(it.percentOfWorkingWeight * 100).toInt()}% × ${it.reps} → ${it.weightKg.toInt()}kg" },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(template) }, enabled = valid) {
                 Text(stringResource(DesignSystemR.string.common_confirm))
             }
         },
@@ -2611,16 +2955,17 @@ private fun lastHighlightRows(sets: List<SetRecord>, unit: WeightUnit): List<Str
 
     val rows = mutableListOf<String>()
 
-    // 1) 最大重量
+    // 1) 最大重量（带上那一组的次数，方便判断"多重 × 几次"）
     val maxWeight = sets.filter { (it.weightKg ?: 0.0) > 0.0 }.maxByOrNull { it.weightKg!! }
     if (maxWeight != null) {
         rows += stringResource(
             R.string.workout_last_max_weight,
             UnitConversion.formatWeightFromKg(maxWeight.weightKg!!, unit),
+            maxWeight.reps ?: 0,
         )
     }
 
-    // 2) 最大容量（重量 × 次数）；没有重量口径时退回距离 / 时长
+    // 2) 最大容量（重量 × 次数）：先给总量，再给构成，两种口径一眼分清
     val maxVolume = sets
         .filter { it.weightKg != null && (it.reps ?: 0) > 0 }
         .maxByOrNull { it.weightKg!! * it.reps!! }
@@ -2628,6 +2973,8 @@ private fun lastHighlightRows(sets: List<SetRecord>, unit: WeightUnit): List<Str
         rows += stringResource(
             R.string.workout_last_max_volume,
             formatWeightCompact(maxVolume.weightKg!! * maxVolume.reps!!),
+            UnitConversion.formatWeightFromKg(maxVolume.weightKg!!, unit),
+            maxVolume.reps!!,
         )
     } else {
         val maxDistance = sets

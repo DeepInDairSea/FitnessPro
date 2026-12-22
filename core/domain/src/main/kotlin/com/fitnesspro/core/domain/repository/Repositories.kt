@@ -261,9 +261,39 @@ interface StatsRepository {
     suspend fun muscleDistribution(sinceEpochMs: Long): List<MuscleVolume>
     suspend fun topExercises(sinceEpochMs: Long, limit: Int = 10): List<ExerciseFrequency>
     suspend fun exerciseTrend(exerciseDefinitionId: Long): List<ExerciseTrendPoint>
+
+    /**
+     * 某一天该动作实际完成的各组明细（柱状图点击后展开用）。
+     * 只返回真正算「做了一组」的记录：次数 / 距离 / 时长至少有一项大于 0。
+     */
+    suspend fun exerciseSetsOnDay(
+        exerciseDefinitionId: Long,
+        epochDay: Long,
+    ): List<ExerciseDaySet>
     suspend fun calendarHeatmap(): List<DayCount>
     suspend fun streakDays(firstDayOfWeek: Int): Int
     suspend fun totalCompletedSessions(): Int
+}
+
+/** 某一天该动作实际完成的某一组 */
+data class ExerciseDaySet(
+    val setId: Long,
+    val weightKg: Double? = null,
+    val reps: Int? = null,
+    val leftReps: Int? = null,
+    val rightReps: Int? = null,
+    val durationSeconds: Int? = null,
+    val distanceMeters: Double? = null,
+) {
+    /** 次数口径：单侧动作左右相加 */
+    val totalReps: Int
+        get() = reps ?: ((leftReps ?: 0) + (rightReps ?: 0))
+
+    /** 0 次、0 距离、0 时长的记录不算「做了一组」 */
+    val countsAsSet: Boolean
+        get() = totalReps > 0 ||
+            (distanceMeters ?: 0.0) > 0.0 ||
+            (durationSeconds ?: 0) > 0
 }
 
 data class VolumePoint(
@@ -315,6 +345,15 @@ interface PersonalRecordRepository {
      * 用于：误记被清理后、删除动作/组导致纪录来源消失后，把纪录拉回真实水平。
      */
     suspend fun rebuildForExercise(exerciseDefinitionId: Long): Outcome<Unit>
+
+    /**
+     * 全量对账：用历史完成组重写**所有已有纪录**。
+     *
+     * `personal_record` 是缓存，不是真理源。历史导入、单条删组、旧版本缺行都会让它
+     * 留下比真实水平低/高的值（例如「最好 30×8」但历史明明有 40×8）。
+     * 应用启动和会话完成时各跑一次，缓存就会自动收敛到真实最大值。
+     */
+    suspend fun rebuildAll(): Outcome<Unit>
 }
 
 /** 媒体文件引用统计，供设置页展示占用空间与 GC 使用 */

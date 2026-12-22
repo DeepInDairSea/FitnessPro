@@ -67,7 +67,7 @@ import com.fitnesspro.core.database.entity.WorkoutSetEntity
         FoodDefinitionEntity::class,
         DietEntryEntity::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = true,
 )
 abstract class FitnessDatabase : RoomDatabase() {

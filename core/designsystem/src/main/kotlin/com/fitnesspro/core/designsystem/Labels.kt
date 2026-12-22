@@ -32,6 +32,7 @@ import java.time.format.DateTimeFormatter
 fun ExerciseType.labelRes(): Int = when (this) {
     ExerciseType.WEIGHT_REPS -> R.string.exercise_type_weight_reps
     ExerciseType.REPS_ONLY -> R.string.exercise_type_reps_only
+    ExerciseType.REPS_COUNT -> R.string.exercise_type_reps_count
     ExerciseType.WEIGHT_TIME -> R.string.exercise_type_weight_time
     ExerciseType.TIME -> R.string.exercise_type_time
     ExerciseType.DISTANCE_TIME -> R.string.exercise_type_distance_time
@@ -145,6 +146,9 @@ fun PrType.labelRes(): Int = when (this) {
     PrType.MAX_REPS -> R.string.pr_max_reps
     PrType.MAX_VOLUME_SET -> R.string.pr_max_volume_set
     PrType.MAX_E1RM -> R.string.pr_max_e1rm
+    PrType.MAX_DISTANCE -> R.string.pr_max_distance
+    PrType.MAX_DURATION -> R.string.pr_max_duration
+    PrType.MAX_SPEED -> R.string.pr_max_speed
 }
 
 @StringRes

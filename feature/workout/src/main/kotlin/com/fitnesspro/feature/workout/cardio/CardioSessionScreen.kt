@@ -76,8 +76,16 @@ fun CardioSessionScreen(
 
     val initial = CardioActivity.fromKey(viewModel.initialActivityKey)
         ?: CardioActivity.OUTDOOR_RUN
-    var selected by remember { mutableStateOf(initial) }
-    val selectedName = stringResource(selected.labelRes())
+    // 有氧清单来自动作库：内置 9 条 + 用户自建的有氧动作都能选，
+    // 采集档位（GPS / 计步 / 计量维度）由动作的名字与类型推出来。
+    val cardioExercises by viewModel.cardioExercises.collectAsStateWithLifecycle()
+    // 动作库里的名字才是落库时要用的名字（addCardioExercise 按名字找动作定义），
+    // 所以默认名用 seedName 而不是显示用的 label 文案
+    val defaultName = initial.seedName
+    var selectedActivity by remember { mutableStateOf(initial) }
+    var selectedName by remember {
+        mutableStateOf(viewModel.initialName.ifBlank { defaultName })
+    }
     var pickerOpen by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var askExit by remember { mutableStateOf(false) }
@@ -92,7 +100,7 @@ fun CardioSessionScreen(
         if (grants[Manifest.permission.ACCESS_FINE_LOCATION] != true) {
             scope.launch { snackbar.showSnackbar(permissionDeniedText) }
         }
-        CardioTrackingService.start(context, selected, 0L)
+        CardioTrackingService.start(context, selectedActivity, 0L)
     }
 
     fun leave() {
@@ -177,10 +185,14 @@ fun CardioSessionScreen(
                     enabled = !snapshot.isTracking && !saving,
                 ) { Text(selectedName) }
                 DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false }) {
-                    CardioActivity.entries.forEach { option ->
+                    cardioExercises.forEach { option ->
                         DropdownMenuItem(
-                            text = { Text(stringResource(option.labelRes())) },
-                            onClick = { selected = option; pickerOpen = false },
+                            text = { Text(option.name) },
+                            onClick = {
+                                selectedName = option.name
+                                selectedActivity = resolveCardioActivity(option.name, option.type)
+                                pickerOpen = false
+                            },
                         )
                     }
                 }

@@ -1,5 +1,6 @@
 package com.fitnesspro
 
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -28,7 +29,9 @@ import com.fitnesspro.core.model.ThemePreset
 import com.fitnesspro.feature.workout.timer.RestTimerActions
 import com.fitnesspro.navigation.FitnessProNavHost
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
@@ -63,19 +66,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        // 从状态栏的休息/响铃通知点进来：用户意图是"接着练"，
-        // 直接落到训练页，而不是回首页再弹"继续/丢弃未完成训练"的对话框。
-        fromNotification = intent?.getBooleanExtra(RestTimerActions.EXTRA_OPEN_WORKOUT, false) == true
-        if (fromNotification) {
-            lifecycleScope.launch {
-                try {
-                    startWorkoutSessionId =
-                        workoutRepository.observeActiveSessions().first().firstOrNull()?.id
-                } finally {
-                    notificationSessionResolved = true
-                }
-            }
-        }
+        handleNotificationIntent(intent)
 
         setContent {
             // 品牌页先于主题内容：与系统启动画面（同色底+logo）无缝衔接，短暂停留后进主界面
@@ -137,6 +128,45 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // 单 Activity + NEW_TASK|CLEAR_TOP 时通知很可能复用已有 Activity；
+        // 不 setIntent / 不在这里重新解析，fromNotification 就永远读不到，点了通知像没反应。
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    /**
+     * 从状态栏的休息/响铃通知点进来：用户意图是"接着练"，直接落到进行中的训练页。
+     *
+     * 这里的协程**必须吞掉异常**：之前只有 try/finally，仓库/数据库抛的任何异常
+     * 都会变成未捕获的协程异常直接杀进程 —— 表现就是"点通知进 App 一闪就退"。
+     * 查不到进行中会话时退回首页，绝不能让 id=0 流进训练页（那会加载一个不存在的会话）。
+     */
+    private fun handleNotificationIntent(incoming: Intent?) {
+        fromNotification =
+            incoming?.getBooleanExtra(RestTimerActions.EXTRA_OPEN_WORKOUT, false) == true
+        if (!fromNotification) return
+
+        notificationSessionResolved = false
+        startWorkoutSessionId = null
+        lifecycleScope.launch {
+            // 必须有限时：数据库被锁/冷启动慢时，界面会因为
+            // (fromNotification && !notificationSessionResolved) 一直停在品牌页，
+            // 表现就是"点通知进不去"。1.5 秒还没查到就按没有会话处理，正常进首页。
+            val sessionId = runCatching {
+                withTimeout(1_500L) {
+                    workoutRepository.observeActiveSessions()
+                        .catch { emit(emptyList()) }
+                        .first()
+                        .firstOrNull()?.id
+                }
+            }.getOrNull()
+            startWorkoutSessionId = sessionId?.takeIf { it > 0L }
+            notificationSessionResolved = true
         }
     }
 }

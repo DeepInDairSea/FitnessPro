@@ -67,6 +67,16 @@ interface BodyMeasurementDao {
     @Query("SELECT * FROM body_measurement WHERE epochDay = :epochDay LIMIT 1")
     suspend fun getByDay(epochDay: Long): BodyMeasurementEntity?
 
+    /**
+     * 同一天**同一时段**的记录。历史行的 slot 为 NULL，按 'ANY' 归一后再比较，
+     * 这样升级前录入的数据仍会被"不分时段"的保存覆盖，而不是每天多出一条。
+     */
+    @Query(
+        "SELECT * FROM body_measurement WHERE epochDay = :epochDay " +
+            "AND IFNULL(slot, 'ANY') = :slot LIMIT 1",
+    )
+    suspend fun getByDayAndSlot(epochDay: Long, slot: String): BodyMeasurementEntity?
+
     @Query("SELECT * FROM body_measurement ORDER BY epochDay DESC, recordedAt DESC LIMIT 1")
     suspend fun latest(): BodyMeasurementEntity?
 

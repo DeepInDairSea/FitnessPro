@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="exercise_detail_rename">重命名动作</string>
+
+    <!-- 动作详情里的历史直方图 -->
+    <string name="exercise_detail_chart_weight">重量（kg）</string>
+    <string name="exercise_detail_chart_volume">训练容量（kg）</string>
+    <string name="exercise_detail_chart_empty">还没有这个动作的训练记录</string>
+    <string name="exercise_detail_range_week">周</string>
+    <string name="exercise_detail_range_month">月</string>
+    <string name="exercise_detail_range_quarter">季</string>
+    <string name="exercise_detail_range_year">年</string>
+    <string name="exercise_detail_metric_max">最大</string>
+    <string name="exercise_detail_metric_avg">平均</string>
+    <string name="exercise_detail_chart_aggregated_hint">季/年按周/月聚合，一根柱子对应多天。切到「周」或「月」后点柱子可看当天各组明细。</string>
+    <string name="exercise_detail_day_sets_title">%1$s · 当天完成 %2$d 组</string>
+    <string name="exercise_detail_day_sets_empty">这天没有实际完成的组</string>
+    <string name="exercise_detail_day_set_row">组 %1$d：%2$s × %3$d 次</string>
+
     <!-- 媒体关联面板（计划与动作共用） -->
     <string name="media_attach_title">动作演示</string>
     <string name="media_attach_from_gallery">从相册选择</string>

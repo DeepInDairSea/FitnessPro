@@ -15,13 +15,16 @@ import com.fitnesspro.core.domain.repository.SettingsRepository
 import com.fitnesspro.core.domain.timer.RestTimerGateway
 import com.fitnesspro.core.model.ExerciseTrainingPref
 import com.fitnesspro.core.model.ExerciseType
+import com.fitnesspro.core.model.RestState
 import com.fitnesspro.core.model.SetStatus
+import com.fitnesspro.core.model.SetType
 import com.fitnesspro.core.model.UserSettings
 import com.fitnesspro.core.model.result.Outcome
 import com.fitnesspro.core.model.time.TimeProvider
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -51,6 +54,8 @@ class WorkoutSessionQuickEditTest {
 
     private lateinit var database: FitnessDatabase
     private lateinit var settings: SettingsRepository
+    private lateinit var restGateway: RestTimerGateway
+    private lateinit var bodyRepository: BodyRepository
     private lateinit var manager: WorkoutSessionManager
 
     private val time = object : TimeProvider {
@@ -66,6 +71,8 @@ class WorkoutSessionQuickEditTest {
             .allowMainThreadQueries()
             .build()
         settings = mockk(relaxed = true)
+        restGateway = mockk<RestTimerGateway>(relaxed = true)
+        bodyRepository = mockk<BodyRepository>(relaxed = true)
         coEvery { settings.current() } returns UserSettings()
         coEvery { settings.getExerciseTrainingPref(any()) } returns null
 
@@ -76,10 +83,10 @@ class WorkoutSessionQuickEditTest {
             exerciseDao = database.exerciseDao(),
             prDao = database.personalRecordDao(),
             settings = settings,
-            bodyRepository = mockk<BodyRepository>(relaxed = true),
+            bodyRepository = bodyRepository,
             prDetector = PersonalRecordDetector(),
             personalRecordRepository = mockk<PersonalRecordRepository>(relaxed = true),
-            restTimerGateway = mockk<RestTimerGateway>(relaxed = true),
+            restTimerGateway = restGateway,
             time = time,
             writeMutex = Mutex(),
         )
@@ -258,6 +265,136 @@ class WorkoutSessionQuickEditTest {
         assertEquals(5, sets.size)
         assertTrue(sets.all { it.targetReps == "8-12" })
         assertEquals(60, database.workoutDao().getExercise(exerciseId)!!.restSeconds)
+    }
+
+    @Test
+    fun `热身组插在正式组之前_已记录组与序号都不乱`() = runTest {
+        val exerciseId = seed()
+
+        val result = manager.generateWarmupSetsForExercise(exerciseId, 100.0)
+        assertTrue(result is Outcome.Success)
+        assertEquals(3, (result as Outcome.Success).data)
+
+        val sets = database.workoutDao().getSets(exerciseId).sortedBy { it.setIndex }
+        assertEquals(6, sets.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), sets.map { it.setIndex })
+        // 已记录的组永远不动（仍在 index 0）；热身插在它之后、未练的正式组之前
+        assertEquals("已记录的组位置不动", SetStatus.COMPLETED.name, sets[0].status)
+        assertTrue(
+            "热身组必须在待完成正式组之前",
+            sets.drop(1).take(3).all { it.setType == SetType.WARMUP.name },
+        )
+        assertTrue("待完成组保持原类型", sets.takeLast(2).all { it.setType == SetType.NORMAL.name })
+        assertEquals(40.0, sets[1].targetWeightKg!!, 0.01)
+        assertEquals("8", sets[1].targetReps)
+        assertEquals(80.0, sets[3].targetWeightKg!!, 0.01)
+        assertEquals("3", sets[3].targetReps)
+    }
+
+    @Test
+    fun `自定义热身模板按用户给的组数百分比与次数生成`() = runTest {
+        val exerciseId = seed()
+
+        val result = manager.generateWarmupSetsForExercise(
+            exerciseId,
+            100.0,
+            template = listOf(0.50 to 6, 0.75 to 4),
+        )
+        assertTrue(result is Outcome.Success)
+        assertEquals(2, (result as Outcome.Success).data)
+
+        val sets = database.workoutDao().getSets(exerciseId).sortedBy { it.setIndex }
+        assertEquals(2, sets.count { it.setType == SetType.WARMUP.name })
+        assertEquals(50.0, sets[1].targetWeightKg!!, 0.01)
+        assertEquals("6", sets[1].targetReps)
+        assertEquals(75.0, sets[2].targetWeightKg!!, 0.01)
+        assertEquals("4", sets[2].targetReps)
+    }
+
+    @Test
+    fun `手动开始休息_零秒动作回落到全局默认并启动网关`() = runTest {
+        val exerciseId = seed()
+        val dao = database.workoutDao()
+        dao.updateExercise(dao.getExercise(exerciseId)!!.copy(restSeconds = 0))
+
+        val result = manager.startManualRest(exerciseId)
+        assertTrue(result is Outcome.Success)
+        assertEquals("0 秒不该什么都不发生，回落到全局 90 秒", 90, (result as Outcome.Success).data)
+
+        coVerify(exactly = 1) {
+            restGateway.start(match<RestState.Running> { it.plannedSeconds == 90 })
+        }
+        val sessionId = dao.getExercise(exerciseId)!!.sessionId
+        val state = dao.getState(sessionId)!!
+        assertEquals(90, state.restTimerPlannedSeconds)
+        assertTrue(state.restTimerEndsAtEpochMs!! > 1_700_000_000_000L)
+    }
+
+    @Test
+    fun `最好成绩的重量与次数必须来自同一组`() = runTest {
+        val dao = database.workoutDao()
+        val definitionId = insertDefinition("平板杠铃卧推")
+        val sessionId = dao.insertSession(
+            WorkoutSessionEntity(
+                planNameSnapshot = "自由训练",
+                status = "COMPLETED",
+                startedAt = 1_700_000_000_000L,
+                completedAt = 1_700_000_100_000L,
+                createdAt = 1_700_000_000_000L,
+                updatedAt = 1_700_000_100_000L,
+            )
+        )
+        val exerciseId = dao.insertExercise(
+            WorkoutExerciseEntity(
+                sessionId = sessionId,
+                exerciseDefinitionId = definitionId,
+                nameSnapshot = "平板杠铃卧推",
+                typeSnapshot = ExerciseType.WEIGHT_REPS.name,
+                orderIndex = 0.0,
+                restSeconds = 90,
+            )
+        )
+        dao.insertSets(
+            listOf(
+                WorkoutSetEntity(
+                    workoutExerciseId = exerciseId,
+                    setIndex = 0,
+                    status = SetStatus.COMPLETED.name,
+                    weightKg = 60.0,
+                    reps = 8,
+                ),
+                WorkoutSetEntity(
+                    workoutExerciseId = exerciseId,
+                    setIndex = 1,
+                    status = SetStatus.COMPLETED.name,
+                    weightKg = 70.0,
+                    reps = 3,
+                ),
+            )
+        )
+
+        val best = dao.observeExerciseBestRecords().first()
+            .first { it.exerciseDefinitionId == definitionId }
+        assertEquals(70.0, best.bestWeightKg!!, 0.01)
+        assertEquals(
+            "不能把 60×8 的次数拼到 70kg 上",
+            3,
+            best.bestReps,
+        )
+    }
+
+    @Test
+    fun `训练中改体重_同时写入当天身体记录`() = runTest {
+        val exerciseId = seed()
+        val sessionId = database.workoutDao().getExercise(exerciseId)!!.sessionId
+
+        val result = manager.setSessionBodyWeight(sessionId, 72.4)
+        assertTrue(result is Outcome.Success)
+
+        assertEquals(72.4, database.workoutDao().getSession(sessionId)!!.bodyWeightKgSnapshot!!, 0.01)
+        coVerify(exactly = 1) {
+            bodyRepository.upsertByDay(match { it.weightKg == 72.4 })
+        }
     }
 
     @Test
