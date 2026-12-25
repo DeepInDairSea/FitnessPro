@@ -276,6 +276,13 @@ class WorkoutSessionManager @Inject constructor(
     private fun ExerciseDefinitionEntity?.isCardio(): Boolean =
         this?.primaryMuscle == MuscleGroup.CARDIO.name
 
+    /** 有氧动作允许判定的 PR：最远距离 / 最长时长 / 最高平均速度（重量类口径一律排除） */
+    private val CARDIO_PR_TYPES: Set<PrType> = setOf(
+        PrType.MAX_DISTANCE,
+        PrType.MAX_DURATION,
+        PrType.MAX_SPEED,
+    )
+
     /** 本次会话里属于有氧的动作 id（按动作库定义判定，用户自建的有氧也算） */
     private suspend fun cardioExerciseIds(sessionId: Long): Set<Long> {
         val exercises = workoutDao.getExercises(sessionId)
@@ -656,11 +663,21 @@ class WorkoutSessionManager @Inject constructor(
                 val existingSet = workoutDao.getSets(exercise.id)
                     .firstOrNull { it.setIndex == input.setIndex }
 
+                // 有氧动作**无论被误标成什么类型都不承载重量**：类型标签是表单口径，
+                // 肌群（CARDIO）才是统计口径。若两者不一致（自建动作选错类型、或历史
+                // 遗留数据），「重量 × 时长」会被算成容量（600 秒 × 60kg = 600 kg）
+                // 并弹出容量 PR，而卡路里又按肌群判定不估算 —— 用户看到的就是
+                // "算了容量没算卡路里"的自相矛盾。这里按肌群兜底：有氧组的重量一律不落库，
+                // 容量与重量类 PR 从数据源头归零，时长/距离/次数照常记录。
+                val isCardioDefinition = exercise
+                    .exerciseDefinitionId?.let { exerciseDao.getById(it) }.isCardio()
+                val effectiveWeightKg = weightKg?.takeIf { !isCardioDefinition }
+
                 val record = SetRecord(
                     exerciseType = type,
                     setType = input.setType,
                     status = SetStatus.COMPLETED,
-                    weightKg = weightKg,
+                    weightKg = effectiveWeightKg,
                     reps = effectiveReps,
                     durationSeconds = input.durationSeconds,
                     distanceMeters = input.distanceMeters,
@@ -685,7 +702,7 @@ class WorkoutSessionManager @Inject constructor(
                 )).copy(
                     setType = input.setType.name,
                     status = SetStatus.COMPLETED.name,
-                    weightKg = weightKg,
+                    weightKg = effectiveWeightKg,
                     displayWeight = input.weightInput,
                     displayUnit = effectiveUnit.name,
                     reps = effectiveReps,
@@ -722,7 +739,7 @@ class WorkoutSessionManager @Inject constructor(
                         prType = prType,
                         value = hit.value,
                         reps = hit.reps,
-                        weightKg = weightKg,
+                        weightKg = effectiveWeightKg,
                         sessionId = session.id,
                         setId = rowId,
                         now = now,
@@ -734,7 +751,7 @@ class WorkoutSessionManager @Inject constructor(
                         value = hit.value,
                         reps = hit.reps,
                         previousValue = previous,
-                        weightKg = weightKg,
+                        weightKg = effectiveWeightKg,
                     )
                 }
 
@@ -921,6 +938,11 @@ class WorkoutSessionManager @Inject constructor(
         excludeSetIndex: Int?,
     ): List<Triple<PrType, PersonalRecordDetector.Result.Hit, Double?>> {
         val definitionId = exercise.exerciseDefinitionId ?: return emptyList()
+        // 有氧动作只判有氧三项 PR：即使类型标签被误改成力量类（历史数据 / 自建失误），
+        // 基线回放与本次判定里也不会出现重量/容量/1RM —— 与 logSet 的重量不落库守卫互为双保险
+        val cardioOnly = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) }.isCardio()
+        fun PersonalRecordDetector.Result.Hit.eligible() =
+            !cardioOnly || prType in CARDIO_PR_TYPES
         // 基线以**历史完成组**为唯一真理源回放，不直接信 personal_record 表。
         //
         // 旧实现读 PR 表：导入历史、单条删纪录、旧版本遗留的缺行/错行都会让它失真。
@@ -933,6 +955,7 @@ class WorkoutSessionManager @Inject constructor(
                 existing = baseline,
                 oneRmFormula = oneRmFormula,
             ).filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                .filter { it.eligible() }
                 .forEach { hit ->
                     val current = baseline[hit.prType]
                     if (current == null || hit.value > current) {
@@ -959,6 +982,7 @@ class WorkoutSessionManager @Inject constructor(
                     existing = baseline,
                     oneRmFormula = oneRmFormula,
                 ).filterIsInstance<PersonalRecordDetector.Result.Hit>()
+                    .filter { it.eligible() }
                     .forEach { hit ->
                         val current = baseline[hit.prType]
                         if (current == null || hit.value > current) {
@@ -974,6 +998,7 @@ class WorkoutSessionManager @Inject constructor(
             oneRmFormula = oneRmFormula,
         )
             .filterIsInstance<PersonalRecordDetector.Result.Hit>()
+            .filter { it.eligible() }
             .map { Triple(it.prType, it, baseline[it.prType]) }
     }
 

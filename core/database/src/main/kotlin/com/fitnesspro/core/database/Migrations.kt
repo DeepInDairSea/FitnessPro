@@ -314,6 +314,63 @@ private val MIGRATION_17_18 = object : Migration(17, 18) {
     }
 }
 
+/**
+ * v18 → v19：有氧数据口径修复。
+ *
+ * 背景：动作的「类型标签」（表单口径）与「肌群 = CARDIO」（统计口径）可能不一致
+ * （自建动作选错类型、历史遗留）。有氧组若带重量被按力量公式算出容量
+ * （爬楼机 600 秒 × 预填 60kg = 600 kg）并误判容量 PR，而卡路里又按肌群不估算，
+ * 用户看到"算了容量没算卡路里"的自相矛盾。读侧守卫（logSet 重量不落库、PR 只判
+ * 有氧三项）之外，这里一次性清掉存量脏数据：
+ *  1. 有氧组的 weightKg 置空 —— 残留/预填的配重不是真实成绩，容量从此为 0；
+ *     时长/距离/次数是有氧的真实成绩，**不动**；
+ *  2. 删除有氧动作的 重量/单组容量/估算1RM 三类 PR 行 —— 它们全部来自脏重量；
+ *     最远距离 / 最长时长 / 最高平均速度 / 最多次数保留；
+ *  3. 进行中/历史训练动作的类型快照对齐动作库定义 —— 表单恢复为正确的
+ *     时长/距离/次数输入，不再出现配重输入框。
+ * 注意 exerciseDefinitionId 为 NULL 的快照动作无从关联定义，保持原样（读侧守卫兜底）。
+ */
+private val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            UPDATE workout_set SET weightKg = NULL
+            WHERE weightKg IS NOT NULL AND workoutExerciseId IN (
+                SELECT we.id FROM workout_exercise we
+                JOIN exercise_definition d ON we.exerciseDefinitionId = d.id
+                WHERE d.primaryMuscle = 'CARDIO'
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            DELETE FROM personal_record
+            WHERE prType IN ('MAX_WEIGHT', 'MAX_VOLUME_SET', 'MAX_E1RM')
+                AND exerciseDefinitionId IN (
+                    SELECT id FROM exercise_definition WHERE primaryMuscle = 'CARDIO'
+                )
+            """.trimIndent(),
+        )
+        // 类型快照对齐用"读 + 逐行绑定参数写"而不是 UPDATE + 关联子查询：
+        // 各厂商 SQLite 版本对 UPDATE 子查询里引用目标表列的解析行为不一致，
+        // 逐行写最直白、不可能静默不生效（行数最多几百条，迁移一次性成本可忽略）。
+        db.query(
+            """
+            SELECT we.id, d.type FROM workout_exercise we
+            JOIN exercise_definition d ON we.exerciseDefinitionId = d.id
+            WHERE d.primaryMuscle = 'CARDIO' AND d.type IS NOT we.typeSnapshot
+            """.trimIndent(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                db.execSQL(
+                    "UPDATE workout_exercise SET typeSnapshot = ? WHERE id = ?",
+                    arrayOf(cursor.getString(1), cursor.getLong(0)),
+                )
+            }
+        }
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     // 迁移定义必须在 ALL_MIGRATIONS 之前（顶层属性按文件顺序初始化）
     MIGRATION_1_2,
@@ -333,4 +390,5 @@ val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_15_16,
     MIGRATION_16_17,
     MIGRATION_17_18,
+    MIGRATION_18_19,
 )
