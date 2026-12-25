@@ -64,6 +64,10 @@ data class BodyMeasurementEntity(
     val armCm: Double? = null,
     val thighCm: Double? = null,
     val calfCm: Double? = null,
+    /** 静息心率（bpm），可空 */
+    val restingHeartRate: Double? = null,
+    /** 骨量（kg），可空 */
+    val boneMassKg: Double? = null,
     val bmr: Double? = null,
     val source: String = "MANUAL",
     val notes: String? = null,

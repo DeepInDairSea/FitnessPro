@@ -39,6 +39,10 @@ data class BodyMeasurement(
     val thighCm: Double? = null,
     /** 小腿围（cm）—— 用户新增 */
     val calfCm: Double? = null,
+    /** 静息心率（bpm）—— 恢复/疲劳监控的核心指标，可空 */
+    val restingHeartRate: Double? = null,
+    /** 骨量（kg，体成分秤口径），可空 */
+    val boneMassKg: Double? = null,
     /**
      * 基础代谢 kcal/天 —— 由体重/身高 + 设置里的年龄/性别 估算后随本次写入。
      * 不让用户手填，避免"自己估计"和"自动估算"两个口径混乱。

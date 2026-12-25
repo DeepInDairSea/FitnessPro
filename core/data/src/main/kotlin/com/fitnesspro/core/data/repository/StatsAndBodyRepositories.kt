@@ -173,6 +173,8 @@ class BodyRepositoryImpl @Inject constructor(
                         armCm = measurement.armCm,
                         thighCm = measurement.thighCm,
                         calfCm = measurement.calfCm,
+                        restingHeartRate = measurement.restingHeartRate,
+                        boneMassKg = measurement.boneMassKg,
                         // 写库前自动估算 BMR：体重 + 本次/记录身高 + 设置里的年龄性别
                         // 缺任一项时存 null（UI 显示引导，不编一个数骗用户）
                         bmr = measurement.bmr ?: computeBmrForRecord(measurement.weightKg, epochDay),
@@ -197,6 +199,8 @@ class BodyRepositoryImpl @Inject constructor(
                         armCm = measurement.armCm ?: existing.armCm,
                         thighCm = measurement.thighCm ?: existing.thighCm,
                         calfCm = measurement.calfCm ?: existing.calfCm,
+                        restingHeartRate = measurement.restingHeartRate ?: existing.restingHeartRate,
+                        boneMassKg = measurement.boneMassKg ?: existing.boneMassKg,
                         // 体重/身高变化后再估算；height 优先取本次实测、再退回写入日的记录身高
                         bmr = measurement.bmr ?: computeBmrForRecord(
                             measurement.weightKg ?: existing.weightKg,

@@ -3,8 +3,8 @@
     <string name="app_name">Fitness Pro</string>
 
     <!-- Health Connect 权限说明页（Android 14+ 要求必须提供） -->
-    <string name="hc_rationale_title">为什么需要读取体重</string>
-    <string name="hc_rationale_body">Fitness Pro 是一个本地优先的训练记录应用。读取体重数据只有一个用途：把你的体重记录同步进"身体数据"页，用于自重动作的容量计算与体重趋势图。数据只保存在你的手机上，不会被上传或分享。</string>
+    <string name="hc_rationale_title">为什么需要读取身体数据</string>
+    <string name="hc_rationale_body">Fitness Pro 是一个本地优先的训练记录应用。读取体重、体脂率、身高、静息心率、骨量，只用于同步进"身体数据"页，用于自重动作的容量计算、代谢估算与趋势图；手动保存的体重、体脂率、身高也会写回 Health Connect，让其他健康应用也能看到。数据只保存在你的手机上，不会被上传或分享。</string>
     <string name="hc_rationale_close">我知道了</string>
 
     <!-- Onboarding -->

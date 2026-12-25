@@ -43,10 +43,20 @@
         tools:ignore="ScopedStorage" />
 
     <!--
-      Health Connect：只读体重（DEV 文档 §11.1 的能力收敛）。
-      不声明 WRITE_EXERCISE / WRITE_CALORIES —— 写训练会话的价值配不上它的隐私成本。
+      Health Connect：读 5 类身体数据 + 回写 3 类（2026-12 同步扩容）。
+      读取：体重 / 体脂率 / 身高 / 静息心率 / 骨量 —— 全部进入"身体数据"页；
+      写入：手动保存的体重 / 体脂率 / 身高 回写 HC（clientRecordId 幂等）。
+      腰围/臀围 connect-client 1.1.0 没有对应记录类型，只能本地录入；
+      不声明 WRITE_EXERCISE —— 写训练会话的价值配不上它的隐私成本。
     -->
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.READ_HEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_BONE_MASS" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.WRITE_HEIGHT" />
 
     <application
         android:name=".FitnessProApplication"

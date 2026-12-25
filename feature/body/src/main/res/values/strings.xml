@@ -22,6 +22,10 @@
     <string name="body_thigh">腿围（cm）</string>
     <string name="body_calf">小腿围（cm）</string>
     <string name="body_metric_bmr">基础代谢</string>
+    <string name="body_resting_hr">静息心率（bpm）</string>
+    <string name="body_bone_mass">骨量（kg）</string>
+    <string name="body_metric_resting_hr">静息心率</string>
+    <string name="body_metric_bone_mass">骨量</string>
     <string name="body_save">保存今日记录</string>
     <string name="body_saved">已保存</string>
     <string name="body_more_metrics">更多指标</string>
@@ -63,7 +67,7 @@
     <string name="body_delete">删除</string>
     <string name="body_delete_confirm_message">这条身体记录将被永久删除，无法恢复。</string>
     <string name="body_deleted">已删除</string>
-    <string name="body_sync_from_health">从 Health Connect 同步体重</string>
+    <string name="body_sync_from_health">从 Health Connect 同步</string>
     <string name="body_overwrite_hint">同一天同一时段重复记录会覆盖；早、晚互不影响</string>
     <string name="body_weight_used_hint">体重用于自重动作（引体向上、俯卧撑）的容量计算</string>
     <string name="body_slot_label">测量时段</string>

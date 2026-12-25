@@ -371,6 +371,20 @@ private val MIGRATION_18_19 = object : Migration(18, 19) {
     }
 }
 
+/**
+ * v19 → v20：身体数据扩充 静息心率 / 骨量 两列，Health Connect 同步读写扩容。
+ *
+ * 两列都是可空，与 v17_18 一致：ALTER TABLE 且**不写 DEFAULT**，
+ * 与 Room 导出的 20.json（dflt_value 为 null）严格一致，升级后开库校验才不崩。
+ * 存量行保持 NULL（用户没测过这两项），不需要任何回填。
+ */
+private val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE body_measurement ADD COLUMN restingHeartRate REAL")
+        db.execSQL("ALTER TABLE body_measurement ADD COLUMN boneMassKg REAL")
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     // 迁移定义必须在 ALL_MIGRATIONS 之前（顶层属性按文件顺序初始化）
     MIGRATION_1_2,
@@ -391,4 +405,5 @@ val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_16_17,
     MIGRATION_17_18,
     MIGRATION_18_19,
+    MIGRATION_19_20,
 )

@@ -67,6 +67,7 @@ import com.fitnesspro.core.designsystem.component.TrendLineChart
 import com.fitnesspro.core.designsystem.theme.FitnessTheme
 import com.fitnesspro.core.designsystem.theme.NumericSize
 import com.fitnesspro.core.designsystem.theme.numericTextStyle
+import com.fitnesspro.core.data.health.BodyHealthSyncer
 import com.fitnesspro.core.data.health.HealthConnectManager
 import com.fitnesspro.core.domain.calculator.MetabolicCalculator
 import com.fitnesspro.core.domain.repository.BodyRepository
@@ -90,7 +91,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -99,10 +99,10 @@ import kotlin.math.roundToInt
 
 import com.fitnesspro.feature.body.R as BodyR
 
-/** 趋势图可切换的维度：横轴时间，纵轴为该指标的单位（kg / % / cm / 级 / kcal） */
+/** 趋势图可切换的维度：横轴时间，纵轴为该指标的单位（kg / % / cm / 级 / bpm / kcal） */
 enum class BodyMetric {
     WEIGHT, BODY_FAT, MUSCLE_MASS, HEIGHT, VISCERAL_FAT,
-    WAIST, HIP, ARM, THIGH, CALF, BMR,
+    WAIST, HIP, ARM, THIGH, CALF, BMR, RESTING_HR, BONE_MASS,
 }
 
 data class BodyUiState(
@@ -135,6 +135,7 @@ class BodyViewModel @Inject constructor(
     private val bodyRepository: BodyRepository,
     private val settings: SettingsRepository,
     private val healthConnectManager: HealthConnectManager,
+    private val healthSyncer: BodyHealthSyncer,
     private val foodRepository: FoodRepository,
     private val workoutRepository: WorkoutRepository,
     private val time: TimeProvider,
@@ -143,6 +144,15 @@ class BodyViewModel @Inject constructor(
     private val message = MutableStateFlow<String?>(null)
     private val syncing = MutableStateFlow(false)
     private val trendMetric = MutableStateFlow(BodyMetric.WEIGHT)
+
+    init {
+        // 自动同步：进入身体页时若已授权就静默导入，不再要求用户每次手动点按钮。
+        // 只有真的导入了数据才提示，避免"每次进来都弹一句没有新数据"的噪音。
+        viewModelScope.launch {
+            val imported = runCatching { healthSyncer.importFromHealth() }.getOrDefault(0)
+            if (imported > 0) message.value = "已从健康数据同步 $imported 天记录"
+        }
+    }
 
     /** 饮食流（今日合计）。combine 重载最多 5 流，打包成第 4 位 */
     private val dietSummary: Flow<Pair<DietTotals, List<DietEntry>>> = combine(
@@ -215,6 +225,13 @@ class BodyViewModel @Inject constructor(
             BodyMetric.BMR -> ascending.mapNotNull { m ->
                 m.bmr?.let { m.epochDay to it.toFloat() }
             }
+            // 静息心率直接用 bpm；骨量换算成用户单位
+            BodyMetric.RESTING_HR -> ascending.mapNotNull { m ->
+                m.restingHeartRate?.let { m.epochDay to it.toFloat() }
+            }
+            BodyMetric.BONE_MASS -> ascending.mapNotNull { m ->
+                m.boneMassKg?.let { m.epochDay to UnitConversion.fromKg(it, unit).toFloat() }
+            }
         }
         val series = samples.map { it.second }
 
@@ -279,6 +296,8 @@ class BodyViewModel @Inject constructor(
         armInput: String,
         thighInput: String,
         calfInput: String,
+        restingHrInput: String,
+        boneMassInput: String,
         slot: BodySlot = BodySlot.ANY,
     ) {
         viewModelScope.launch {
@@ -294,27 +313,34 @@ class BodyViewModel @Inject constructor(
                 return@launch
             }
 
-            val outcome = bodyRepository.upsertByDay(
-                BodyMeasurement(
-                    id = 0,
-                    epochDay = time.todayEpochDay(),
-                    recordedAt = time.nowEpochMs(),
-                    weightKg = weightKg,
-                    bodyFatPercent = bodyFatInput.trim().toDoubleOrNull(),
-                    muscleMassKg = muscleMassInput.trim().toDoubleOrNull(),
-                    heightCm = heightInput.trim().toDoubleOrNull(),
-                    visceralFatLevel = visceralInput.trim().toDoubleOrNull(),
-                    chestCm = chestInput.trim().toDoubleOrNull(),
-                    waistCm = waistInput.trim().toDoubleOrNull(),
-                    hipCm = hipInput.trim().toDoubleOrNull(),
-                    armCm = armInput.trim().toDoubleOrNull(),
-                    thighCm = thighInput.trim().toDoubleOrNull(),
-                    calfCm = calfInput.trim().toDoubleOrNull(),
-                    source = DataSource.MANUAL,
-                    slot = slot,
-                )
+            val measurement = BodyMeasurement(
+                id = 0,
+                epochDay = time.todayEpochDay(),
+                recordedAt = time.nowEpochMs(),
+                weightKg = weightKg,
+                bodyFatPercent = bodyFatInput.trim().toDoubleOrNull(),
+                muscleMassKg = muscleMassInput.trim().toDoubleOrNull(),
+                heightCm = heightInput.trim().toDoubleOrNull(),
+                visceralFatLevel = visceralInput.trim().toDoubleOrNull(),
+                chestCm = chestInput.trim().toDoubleOrNull(),
+                waistCm = waistInput.trim().toDoubleOrNull(),
+                hipCm = hipInput.trim().toDoubleOrNull(),
+                armCm = armInput.trim().toDoubleOrNull(),
+                thighCm = thighInput.trim().toDoubleOrNull(),
+                calfCm = calfInput.trim().toDoubleOrNull(),
+                restingHeartRate = restingHrInput.trim().toDoubleOrNull(),
+                boneMassKg = boneMassInput.trim().toDoubleOrNull(),
+                source = DataSource.MANUAL,
+                slot = slot,
             )
-            message.value = if (outcome.isSuccess) "已保存" else "保存失败"
+            val outcome = bodyRepository.upsertByDay(measurement)
+            if (outcome.isSuccess) {
+                message.value = "已保存"
+                // 手动记录回写 Health Connect（未装/未授权/失败都静默跳过）
+                runCatching { healthSyncer.writeToHealth(measurement) }
+            } else {
+                message.value = "保存失败"
+            }
         }
     }
 
@@ -332,15 +358,16 @@ class BodyViewModel @Inject constructor(
     // ---- Health Connect 同步 ----
 
     /**
-     * 同步入口。可用性 → 权限 → 同步 三级推进；
+     * 手动同步入口。可用性 → 权限 → 同步 三级推进；
      * 权限请求走 ActivityResultContract（由 UI 层持有 launcher），这里只发起。
+     * 一次请求全部读写权限：读 5 类身体数据 + 写 3 类回写，避免反复弹窗。
      */
     fun onSyncClicked(launchPermissions: (Set<String>) -> Unit) {
         viewModelScope.launch {
             when (healthConnectManager.availability()) {
                 HealthConnectManager.Availability.Available ->
-                    if (healthConnectManager.hasReadWeightPermission()) {
-                        syncFromHealth()
+                    if (healthConnectManager.hasPermissions(HealthConnectManager.PERMISSIONS)) {
+                        runSync()
                     } else {
                         launchPermissions(HealthConnectManager.PERMISSIONS)
                     }
@@ -356,61 +383,27 @@ class BodyViewModel @Inject constructor(
 
     fun onHealthPermissionsResult(granted: Set<String>) {
         viewModelScope.launch {
-            if (granted.containsAll(HealthConnectManager.PERMISSIONS)) {
-                syncFromHealth()
-            } else {
-                message.value = "未授予体重读取权限"
+            when {
+                granted.containsAll(HealthConnectManager.PERMISSIONS) -> runSync()
+                // 用户只给了读权限也照常导入，只是不回写（writeToHealth 自己会跳过）
+                granted.containsAll(HealthConnectManager.READ_PERMISSIONS) -> runSync()
+                else -> message.value = "未授予身体数据读取权限"
             }
         }
     }
 
     /**
-     * 导入最近 [SYNC_DAYS] 天的体重。
-     *
-     * 去重与合并规则：
-     *  - 同一天多条（智能秤早上晚上各称一次）取**当天最后一次**
-     *  - 当天已有体重记录（手动录入）则跳过 —— 手动数据是用户主动录入的，
-     *     不该被后台同步悄悄覆盖；当天记录存在但没称重量的（只有围度）则合并体重进去
+     * 导入最近 180 天的 HC 身体数据（体重/体脂/身高/腰围/臀围/静息心率/骨量）。
+     * 合并规则在 [BodyHealthSyncer]：手动优先 —— 本地已有值的一律不动，只填补空缺。
      */
-    private suspend fun syncFromHealth() {
+    private suspend fun runSync() {
         syncing.value = true
         try {
-            val existingByDay = bodyRepository.observeAll().first().associateBy { it.epochDay }
-            val sinceMs = time.nowEpochMs() - SYNC_DAYS * 24L * 60 * 60 * 1000
-
-            val byDay = healthConnectManager.readWeights(sinceMs)
-                .groupBy { weight ->
-                    java.time.Instant.ofEpochMilli(weight.timeEpochMs)
-                        .atZone(java.time.ZoneId.systemDefault())
-                        .toLocalDate()
-                        .toEpochDay()
-                }
-                .mapValues { (_, sameDay) -> sameDay.last() }
-
-            var imported = 0
-            byDay.forEach { (day, weight) ->
-                val existing = existingByDay[day]
-                if (existing?.weightKg != null) return@forEach
-                bodyRepository.upsertByDay(
-                    BodyMeasurement(
-                        id = 0,
-                        epochDay = day,
-                        recordedAt = weight.timeEpochMs,
-                        weightKg = weight.weightKg,
-                        source = DataSource.HEALTH_CONNECT,
-                    ),
-                )
-                imported++
-            }
-
-            message.value = if (imported == 0) "没有可导入的新体重" else "已从健康数据导入 $imported 天体重"
+            val imported = runCatching { healthSyncer.importFromHealth() }.getOrDefault(0)
+            message.value = if (imported == 0) "没有可导入的新数据" else "已从健康数据同步 $imported 天记录"
         } finally {
             syncing.value = false
         }
-    }
-
-    private companion object {
-        const val SYNC_DAYS = 180L
     }
 }
 
@@ -561,6 +554,8 @@ fun BodyScreen(
     var arm by rememberSaveable { mutableStateOf("") }
     var thigh by rememberSaveable { mutableStateOf("") }
     var calf by rememberSaveable { mutableStateOf("") }
+    var restingHr by rememberSaveable { mutableStateOf("") }
+    var boneMass by rememberSaveable { mutableStateOf("") }
     var showMore by rememberSaveable { mutableStateOf(false) }
     // 早/晚分开记：同一天两条互不覆盖，体重一天内能差 1–2kg
     var slot by rememberSaveable { mutableStateOf(BodySlot.ANY) }
@@ -676,6 +671,8 @@ fun BodyScreen(
                             MetricField(arm, { arm = it }, stringResource(BodyR.string.body_arm))
                             MetricField(thigh, { thigh = it }, stringResource(BodyR.string.body_thigh))
                             MetricField(calf, { calf = it }, stringResource(BodyR.string.body_calf))
+                            MetricField(restingHr, { restingHr = it }, stringResource(BodyR.string.body_resting_hr))
+                            MetricField(boneMass, { boneMass = it }, stringResource(BodyR.string.body_bone_mass))
                         }
 
                         Spacer(Modifier.height(FitnessTheme.spacing.s))
@@ -684,6 +681,7 @@ fun BodyScreen(
                                 viewModel.save(
                                     weight, bodyFat, muscleMass, height, visceral,
                                     chest, waist, hip, arm, thigh, calf,
+                                    restingHr, boneMass,
                                     slot = slot,
                                 )
                             },
@@ -826,6 +824,8 @@ private fun metricLabel(metric: BodyMetric): String = stringResource(
         BodyMetric.THIGH -> BodyR.string.body_thigh
         BodyMetric.CALF -> BodyR.string.body_calf
         BodyMetric.BMR -> BodyR.string.body_metric_bmr
+        BodyMetric.RESTING_HR -> BodyR.string.body_metric_resting_hr
+        BodyMetric.BONE_MASS -> BodyR.string.body_metric_bone_mass
     },
 )
 
@@ -841,6 +841,8 @@ private fun metricValueFormatter(metric: BodyMetric, unit: WeightUnit, value: Fl
         BodyMetric.THIGH, BodyMetric.CALF -> "cm"
         BodyMetric.VISCERAL_FAT -> "级"
         BodyMetric.BMR -> "kcal"
+        BodyMetric.RESTING_HR -> "bpm"
+        BodyMetric.BONE_MASS -> if (unit == WeightUnit.KG) "kg" else "lb"
     }
     return "%.1f %s".format(value, suffix)
 }
@@ -904,6 +906,8 @@ private fun BodyRecordRow(
                 record.heightCm?.let { add("身高 ${"%.1f".format(it)}cm") }
                 record.visceralFatLevel?.let { add("内脏脂肪 ${it.toInt()}级") }
                 record.waistCm?.let { add("腰 ${"%.1f".format(it)}cm") }
+                record.restingHeartRate?.let { add("静息心率 ${it.toInt()}bpm") }
+                record.boneMassKg?.let { add("骨量 ${"%.1f".format(it)}kg") }
                 record.source.let { if (it == DataSource.HEALTH_CONNECT) add("来自健康数据") }
             }.joinToString(" · ")
             if (details.isNotEmpty()) {
