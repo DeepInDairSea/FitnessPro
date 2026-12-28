@@ -115,6 +115,11 @@ data class ExerciseSnapshot(
      * 动作被删除或自定义时可能为 null —— 此时不分区，退化成平铺列表。
      */
     val primaryMuscle: MuscleGroup? = null,
+    /**
+     * 基础 MET 标定（动作库）。训练页的实时卡路里跳字用它替代抗阻默认强度；
+     * null = 无标定（旧快照 / 自建动作未标定），估算引擎自行兜底。
+     */
+    val metValue: Double? = null,
 )
 
 /** 动作库筛选条件 */

@@ -115,6 +115,14 @@ data class ActiveWorkout(
     val status: SessionStatus = SessionStatus.IN_PROGRESS,
     val pausedTotalSeconds: Int = 0,
     val isPaused: Boolean = false,
+    /**
+     * 已用计时的数据库口径：暂停时 activeSegmentStartedAt 为 null、
+     * totalDurationSeconds 已把当前段折算进来 —— UI 计时必须与它同源，
+     * 否则暂停期间"已用时间"会继续走（此前就是 UI 用 now-startedAt 自己算导致的）。
+     */
+    val totalDurationSeconds: Int = 0,
+    /** 当前计时段的起点；null = 暂停中（或还没有任何计时段） */
+    val activeSegmentStartedAt: Long? = null,
     val bodyWeightKg: Double? = null,
     val exercises: List<ActiveExercise> = emptyList(),
     val currentExerciseIndex: Int = 0,

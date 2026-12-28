@@ -1207,38 +1207,17 @@ fun WorkoutScreen(
                 )
             }
 
-            // 休息已结束（例如用户息屏后回来）：显式说一次"该下一组了"，
-            // 而不是让倒计时胶囊静默消失 —— 静默消失会被理解成"计时器坏了"。
-            // 点一下就收起，不做强制弹窗打断用户。
-            if (rest is RestState.Finished && !isAlerting) {
-                Surface(
-                    onClick = viewModel::onSkipRest,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = FitnessTheme.spacing.l),
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                ) {
-                    Text(
-                        text = stringResource(R.string.rest_finished_title),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.padding(
-                            horizontal = FitnessTheme.spacing.m,
-                            vertical = FitnessTheme.spacing.s,
-                        ),
-                    )
-                }
-            }
-
             // 结束响铃 / 震动的页内入口。
             // 显示与否完全由 Application 级单例的 isAlerting 决定：
             // 状态栏按钮、前台服务超时、新一轮休息、页面重建都拿到同一个值；
             // AnimatedVisibility 负责打断中途的显示/隐藏动画，连点两轮也不会残留浮层。
             AnimatedVisibility(
                 visible = isAlerting,
-                enter = fadeIn(tween(160)) + scaleIn(JellyFloatSpec, initialScale = 0.86f),
-                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.9f),
+                // 只用缩放做进出场，**不能带 fadeIn/fadeOut**：
+                // alpha < 1 时硬件层的阴影会退化成圆角外的矩形色块（Android 已知行为），
+                // 点"停止响铃"的退场瞬间会看见一块方形阴影从胶囊后面露出来。
+                enter = scaleIn(JellyFloatSpec, initialScale = 0.86f),
+                exit = scaleOut(tween(140), targetScale = 0.9f),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = FitnessTheme.spacing.l),
@@ -1493,10 +1472,18 @@ private const val JELLY_START_SCALE = 0.90f
 internal fun workoutScrollTarget(exerciseRowIndex: Int, isFocused: Boolean): Int =
     if (exerciseRowIndex < 0) -1 else (if (isFocused) 2 else 1) + exerciseRowIndex
 
+/**
+ * 已用时间与数据库同源：累计段时长 + 当前段（暂停中当前段为 null → 数字冻结）。
+ *
+ * 不能用 now - startedAt 再减暂停占位 —— 暂停占位只在恢复时才补记真实暂停时长，
+ * 暂停期间 base 每秒照涨、数字就会跟着走，正是"暂停了但计时没停"的来源。
+ */
 private fun estimateElapsed(workout: ActiveWorkout): Int {
     val now = System.currentTimeMillis()
-    val base = ((now - workout.startedAt) / 1000).toInt().coerceAtLeast(0)
-    return if (workout.isPaused) base - workout.pausedTotalSeconds else base
+    val segment = workout.activeSegmentStartedAt
+        ?.let { ((now - it) / 1000).toInt().coerceAtLeast(0) }
+        ?: 0
+    return (workout.totalDurationSeconds + segment).coerceAtLeast(0)
 }
 
 /**
@@ -1511,12 +1498,9 @@ private fun displayCalories(
     mode: CalorieEstimationMode,
 ): Double? {
     val accrued = workout.estimatedCalories ?: 0.0
-    // 有氧**只记录、不估算**：当前动作是有氧时不跳字；
-    // 整场到现在还没有任何估算值（纯有氧训练）就返回 null，界面显示「—」而不是 0 kcal。
+    // 当前动作是有氧时用动作自己的 MET 跳字（快照携带标定，无标定走引擎默认）；
+    // 整场到现在还没有任何估算值（纯有氧还没完成第一组）就返回 null，界面显示「—」而不是 0 kcal。
     val current = workout.exercises.getOrNull(workout.currentExerciseIndex)
-    if (current?.exercise?.primaryMuscle == MuscleGroup.CARDIO) {
-        return accrued.takeIf { it > 0.0 }
-    }
     // 整场口径：数字就是"总时长 × MET"，与结束时的计算结果同口径
     if (mode == CalorieEstimationMode.SESSION) {
         return AdvancedCalorieEstimator.estimateSessionTicking(
@@ -1533,9 +1517,8 @@ private fun displayCalories(
             ?: 0
     }
     return accrued + AdvancedCalorieEstimator.estimateTicking(
-        // 训练快照未携带动作 MET 标定，跳字阶段用抗阻默认强度；
-        // 该部分每组完成时会被精确的单组消耗覆盖
-        metValue = null,
+        // 有氧动作带自己的 MET 标定；无标定时引擎用默认强度兜底
+        metValue = current?.exercise?.metValue,
         weightKg = workout.bodyWeightKg,
         elapsedSeconds = tickSeconds,
     )

@@ -225,6 +225,7 @@ class WorkoutSessionManager @Inject constructor(
                     isBodyweight = definitionId?.let { defs[it]?.isBodyweight } ?: false,
                     selfWeightCoefficient = definitionId?.let { defs[it]?.selfWeightCoefficient } ?: 0.5,
                     primaryMuscle = definitionId?.let { muscles[it] },
+                    metValue = definitionId?.let { defs[it]?.metValue },
                 ),
                 orderIndex = entity.orderIndex,
                 supersetTag = entity.supersetTag,
@@ -253,6 +254,8 @@ class WorkoutSessionManager @Inject constructor(
             status = session.status.toEnum(SessionStatus.IN_PROGRESS),
             pausedTotalSeconds = session.pausedTotalSeconds,
             isPaused = session.activeSegmentStartedAt == null && session.completedAt == null,
+            totalDurationSeconds = session.totalDurationSeconds,
+            activeSegmentStartedAt = session.activeSegmentStartedAt,
             bodyWeightKg = session.bodyWeightKgSnapshot,
             exercises = activeExercises,
             currentExerciseIndex = state?.currentExerciseIndex ?: 0,
@@ -270,8 +273,8 @@ class WorkoutSessionManager @Inject constructor(
     /**
      * 是否有氧动作（动作库里 primaryMuscle = CARDIO，含用户自建的）。
      *
-     * 有氧**只做记录，不做卡路里估算**：同一个 MET 档位对不同体重 / 肌肉量 / 体脂的人
-     * 差出一倍，界面上再标"仅供参考"也仍然会被当成事实去对账。
+     * 有氧的消耗口径与抗阻不同：只由 MET × 体重 × 记录时长决定
+     * （[AdvancedCalorieEstimator.estimateDurationSet]），不承载重量、不参与容量。
      */
     private fun ExerciseDefinitionEntity?.isCardio(): Boolean =
         this?.primaryMuscle == MuscleGroup.CARDIO.name
@@ -773,10 +776,16 @@ class WorkoutSessionManager @Inject constructor(
                 val setReps = (effectiveReps ?: 0) + (effectiveLeftReps ?: 0) + (effectiveRightReps ?: 0)
                 val definition = exercise.exerciseDefinitionId?.let { exerciseDao.getById(it) }
                 val setResult = if (definition.isCardio()) {
-                    // 有氧**只记录、不估算**：消耗取决于体重、肌肉量、体脂、心率与配速，
-                    // 一个 MET 档位套所有人必然错得离谱（同一速度，70kg 与 100kg 差一倍）。
-                    // 与其给一个看着精确的假数字，不如老实只记距离 / 时长 / 次数。
-                    null
+                    // 有氧消耗只由「强度（MET）× 体重 × 记录时长」决定，与做了多少次无关
+                    // —— 不能走抗阻那套「次数 × 单次标准时长」（跳绳 1000 次会被放大成小时级）。
+                    // 时长用记录值；距离类没填时长时退回"距上次落库的间隔"。
+                    AdvancedCalorieEstimator.estimateDurationSet(
+                        metValue = definition?.metValue,
+                        zone = definition?.intensityZone?.let { IntensityZone.fromNameOrNull(it) }
+                            ?: IntensityZone.ENDURANCE,
+                        profile = buildEstimatorProfile(session),
+                        durationSeconds = input.durationSeconds ?: setDurationSeconds,
+                    )
                 } else if (type.usesDuration) {
                     // 计时类（平板支撑等）：只用记录下来的时长 × 动作自己的 MET。
                     // 不能走抗阻那套「次数 × 单次标准时长」，否则会按次数把时长放大成小时级。
@@ -1247,8 +1256,13 @@ class WorkoutSessionManager @Inject constructor(
                     val reps = (target.reps ?: 0) + (target.leftReps ?: 0) + (target.rightReps ?: 0)
                     // 必须与 logSet 同一套口径，否则撤销会减掉一个和当初加进去时不同的数字
                     val removedCalories = if (definition.isCardio()) {
-                        // 有氧从来不估算，撤销时也就没有可减的消耗
-                        0.0
+                        AdvancedCalorieEstimator.estimateDurationSet(
+                            metValue = definition?.metValue,
+                            zone = definition?.intensityZone?.let { IntensityZone.fromNameOrNull(it) }
+                                ?: IntensityZone.ENDURANCE,
+                            profile = buildEstimatorProfile(session),
+                            durationSeconds = target.durationSeconds ?: 0,
+                        ).calories
                     } else if (
                         exercise.typeSnapshot.toEnum(ExerciseType.WEIGHT_REPS).usesDuration
                     ) {
@@ -2195,40 +2209,61 @@ class WorkoutSessionManager @Inject constructor(
                     val weight = session.bodyWeightKgSnapshot
                         ?: buildEstimatorProfile(session).weightKg
                     val accrued = session.estimatedCalories ?: 0.0
-                    // 有氧**只记录、不估算**：整场里它的时长必须从"整场口径"里扣掉，
-                    // 否则等于变着法子又给有氧估了一次。纯有氧会话直接不给数字（null）。
+                    // 有氧的消耗已在 logSet 按组累加进 accrued；整场口径里它的时长必须从
+                    // "整场 MET"部分扣掉（整场 MET 是抗阻档位），再把有氧消耗单独加回来。
+                    // 有氧组消耗按记录时长重算（与 logSet 同源公式），而非依赖 accrued 的混合口径。
                     val cardioIds = cardioExerciseIds(sessionId)
                     val cardioSeconds = completed
                         .filter { it.workoutExerciseId in cardioIds }
                         .sumOf { it.durationSeconds ?: 0 }
-                    val hasResistance = completed.any { it.workoutExerciseId !in cardioIds }
-                    val calories: Double? = if (!hasResistance) {
-                        null
-                    } else if (nowSettings.calorieEstimationMode == CalorieEstimationMode.SESSION) {
-                        // 整场口径：总时长（含组间休息）× 抗阻 MET。
-                        // 不再追加 EPOC —— 整场 MET 已经包含恢复期，再追加就是重复计入。
-                        // 与实时跳字保持一致的兜底体重：缺身体数据时也按整场口径算，
-                        // 不能悄悄回落到"做功累计"，否则总结页标注的整场口径与实际数字不符
-                        // 整场全是计时类动作（平板支撑等）时改用动作自己的 MET。
-                        val durationOnly = completed.all {
-                            typeByExercise[it.workoutExerciseId]?.usesDuration == true
+                    val cardioProfile = buildEstimatorProfile(session)
+                    val cardioCalories = completed
+                        .filter { it.workoutExerciseId in cardioIds }
+                        .sumOf { set ->
+                            val def = exercises
+                                .firstOrNull { it.id == set.workoutExerciseId }
+                                ?.exerciseDefinitionId?.let { exerciseDao.getById(it) }
+                            AdvancedCalorieEstimator.estimateDurationSet(
+                                metValue = def?.metValue,
+                                zone = def?.intensityZone?.let { IntensityZone.fromNameOrNull(it) }
+                                    ?: IntensityZone.ENDURANCE,
+                                profile = cardioProfile,
+                                durationSeconds = set.durationSeconds ?: 0,
+                            ).calories
                         }
-                        AdvancedCalorieEstimator
-                            .estimateSessionTotal(
+                    val hasResistance = completed.any { it.workoutExerciseId !in cardioIds }
+                    val calories: Double? = when {
+                        // 纯有氧：只有有氧消耗，没有抗阻整场/EPOC 部分
+                        !hasResistance -> cardioCalories.takeIf { it > 0.0 }
+                        nowSettings.calorieEstimationMode == CalorieEstimationMode.SESSION -> {
+                            // 整场口径：抗阻部分时长（含组间休息）× 抗阻 MET，不再追加 EPOC
+                            // —— 整场 MET 已经包含恢复期，再追加就是重复计入。
+                            // 与实时跳字保持一致的兜底体重：缺身体数据时也按整场口径算，
+                            // 不能悄悄回落到"做功累计"，否则总结页标注的整场口径与实际数字不符
+                            // 整场全是计时类动作（平板支撑等）时改用动作自己的 MET。
+                            val durationOnly = completed.all {
+                                typeByExercise[it.workoutExerciseId]?.usesDuration == true
+                            }
+                            AdvancedCalorieEstimator
+                                .estimateSessionTotal(
+                                    work = work,
+                                    weightKg = weight ?: AdvancedCalorieEstimator.DEFAULT_WEIGHT_KG,
+                                    minutes = (duration - cardioSeconds).coerceAtLeast(0) / 60.0,
+                                    metOverride = if (durationOnly) work.maxOfOrNull { it.metValue } else null,
+                                )
+                                .plus(cardioCalories)
+                                .takeIf { it > 0.0 } ?: accrued
+                        }
+                        else -> {
+                            // 做功口径：EPOC 以累计消耗为上限基准，长时间训练不再无脑追加到 150 kcal
+                            // accrued 已含有氧组消耗；EPOC 的时长只按抗阻部分计
+                            accrued + AdvancedCalorieEstimator.estimateEPOCFor(
                                 work = work,
-                                weightKg = weight ?: AdvancedCalorieEstimator.DEFAULT_WEIGHT_KG,
+                                weightKg = weight ?: 0.0,
                                 minutes = (duration - cardioSeconds).coerceAtLeast(0) / 60.0,
-                                metOverride = if (durationOnly) work.maxOfOrNull { it.metValue } else null,
+                                exerciseCalories = accrued,
                             )
-                            .takeIf { it > 0.0 } ?: accrued
-                    } else {
-                        // 做功口径：EPOC 以累计消耗为上限基准，长时间训练不再无脑追加到 150 kcal
-                        accrued + AdvancedCalorieEstimator.estimateEPOCFor(
-                            work = work,
-                            weightKg = weight ?: 0.0,
-                            minutes = (duration - cardioSeconds).coerceAtLeast(0) / 60.0,
-                            exerciseCalories = accrued,
-                        )
+                        }
                     }
                     val level = session.calorieEstimationLevel
                         ?.let { lvl -> EstimationLevel.entries.firstOrNull { it.name == lvl } }
