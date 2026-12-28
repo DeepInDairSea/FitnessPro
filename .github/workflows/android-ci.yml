@@ -23,8 +23,9 @@ jobs:
       - name: 依赖规则校验
         run: ./gradlew moduleDependencyCheck
 
-      - name: 编译 + 单元测试 + Lint + Detekt
-        run: ./gradlew assembleDebug testDebugUnitTest lintDebug detekt
+      - name: 编译 + 单元测试 + Lint
+        # 项目未配置 detekt 插件，写进命令只会让 CI 必然失败（Task not found）
+        run: ./gradlew assembleDebug testDebugUnitTest lintDebug
 
       - name: 上传 APK
         uses: actions/upload-artifact@v4
