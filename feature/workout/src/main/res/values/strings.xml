@@ -102,7 +102,9 @@
     <string name="workout_last_max_weight">上次最大重量：%1$s（那组 %2$d 次）</string>
     <string name="workout_last_max_volume">上次最大容量：%1$s（%2$s × %3$d 次）</string>
     <string name="workout_last_max_distance">上次最远距离：%1$s m</string>
+    <string name="workout_last_max_distance_km">上次最远距离：%1$s km</string>
     <string name="workout_last_max_duration">上次最长时长：%1$d 秒</string>
+    <string name="workout_last_max_duration_min">上次最长时长：%1$s 分钟</string>
     <string name="workout_no_history">首次记录该动作</string>
     <string name="workout_exact_alarm_hint">开启精确闹钟，息屏后也能准时响铃</string>
     <string name="workout_exact_alarm_action">去开启</string>
@@ -126,6 +128,9 @@
     <string name="workout_reps_label">次数</string>
     <string name="workout_duration_label">时长（秒）</string>
     <string name="workout_distance_label">距离（米）</string>
+    <!-- 有氧动作按常用方案录入：分钟计时 + 公里距离 -->
+    <string name="workout_duration_min_label">时长（分钟）</string>
+    <string name="workout_distance_km_label">距离（km）</string>
     <string name="workout_rpe_label">RPE</string>
     <string name="workout_left_label">左</string>
     <string name="workout_right_label">右</string>
@@ -153,7 +158,9 @@
     <!-- 历史最佳 / 动作操作 -->
     <string name="workout_best_weight">历史最佳重量：%1$s × %2$d</string>
     <string name="workout_best_distance">历史最远距离：%1$s m</string>
+    <string name="workout_best_distance_km">历史最远距离：%1$s km</string>
     <string name="workout_best_duration">历史最长时长：%1$d 秒</string>
+    <string name="workout_best_duration_min">历史最长时长：%1$s 分钟</string>
     <string name="workout_best_reps">历史最多次数：%1$d</string>
     <string name="workout_edit_rest">组间休息</string>
     <string name="workout_start_rest">开始休息</string>

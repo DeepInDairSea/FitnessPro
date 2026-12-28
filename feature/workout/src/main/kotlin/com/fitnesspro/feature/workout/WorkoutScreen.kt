@@ -509,6 +509,8 @@ class WorkoutViewModel @Inject constructor(
         // 填 110 要按 110 lb 存，而不是 110 kg
         val unit = exercise.weightUnit ?: uiState.value.settings.weightUnit
         val type = exercise.exercise.type
+        // 有氧按"常用方案"录入：分钟 / 公里 —— 这里换算回内部真值（秒 / 米）
+        val isCardio = exercise.exercise.primaryMuscle == MuscleGroup.CARDIO
         // 纯次数动作没有重量输入框；即便状态里残留了切换类型前的旧值也不能落库，
         // 否则「卷腹 30 次」会被写成「30kg × 30 次」。
         val weight = weightInput.toDoubleOrNull()?.takeIf { type.usesWeight }
@@ -525,8 +527,13 @@ class WorkoutViewModel @Inject constructor(
                     // 但状态里可能残留处方预填值（如有氧默认目标 1800），照单全收会
                     // 既污染统计，又把卡路里估算带偏（次数 × 单次时长被当成做功时长）。
                     reps = repsInput.toIntOrNull()?.takeIf { type.usesReps },
-                    durationSeconds = durationInput.toIntOrNull(),
-                    distanceMeters = distanceInput.toDoubleOrNull(),
+                    durationSeconds = durationInput.toDoubleOrNull()
+                        ?.let { minutes -> if (isCardio) minutes * 60 else minutes }
+                        ?.toInt()
+                        ?.takeIf { type.usesDuration },
+                    distanceMeters = distanceInput.toDoubleOrNull()
+                        ?.let { km -> if (isCardio) km * 1000 else km }
+                        ?.takeIf { type.usesDistance },
                     leftReps = leftInput.toIntOrNull()?.takeIf { type.usesReps },
                     rightReps = rightInput.toIntOrNull()?.takeIf { type.usesReps },
                     rpe = if (uiState.value.settings.showRpe) rpeInput.toDoubleOrNull() else null,
@@ -1472,6 +1479,18 @@ private const val JELLY_START_SCALE = 0.90f
 internal fun workoutScrollTarget(exerciseRowIndex: Int, isFocused: Boolean): Int =
     if (exerciseRowIndex < 0) -1 else (if (isFocused) 2 else 1) + exerciseRowIndex
 
+/** 秒 → 分钟文案：整分显示整数，否则保留 1 位小数（90s → 1.5 分） */
+internal fun formatMinutes(seconds: Int): String {
+    val minutes = seconds / 60.0
+    return if (minutes == minutes.toInt().toDouble()) minutes.toInt().toString() else "%.1f".format(minutes)
+}
+
+/** 米 → 公里文案：整公里显示整数，否则保留 2 位小数（5280m → 5.28km） */
+internal fun formatKm(meters: Double): String {
+    val km = meters / 1000.0
+    return if (km == km.toInt().toDouble()) km.toInt().toString() else "%.2f".format(km)
+}
+
 /**
  * 已用时间与数据库同源：累计段时长 + 当前段（暂停中当前段为 null → 数字冻结）。
  *
@@ -1666,6 +1685,10 @@ private fun ExerciseWorkoutCard(
             )
         }
 
+    // 有氧动作按"常用方案"录入与展示：分钟计时 + 公里距离（内部真值仍是秒/米，
+    // 只有输入框和文案换算）。平板支撑等抗阻计时动作仍按秒，短时长按秒记更常用。
+    val isCardio = exercise.exercise.primaryMuscle == MuscleGroup.CARDIO
+
     // 输入框初始值回退链：本动作上一完成组的**实际成绩**优先（连续做同一动作时，
     // 下一组通常沿用刚才的重量/次数，而不是跳回处方目标）→ 本组目标（计划/上次成绩预填，
     // 仅在该动作还没有任何实际成绩时生效）→ 上次训练该动作的最后一组 → 空
@@ -1686,17 +1709,20 @@ private fun ExerciseWorkoutCard(
                 ?: ""
         )
     }
-    // 时长/距离同样沿用"上一完成组实际值 → 本组目标"的优先级，有氧类动作不用每组重输
-    var durationInput by remember(nextSet?.id) {
+    // 时长/距离同样沿用"上一完成组实际值 → 本组目标"的优先级，有氧类动作不用每组重输。
+    // 有氧按常用方案回显：分钟 / 公里（提交时由 onCompleteSet 换算回秒/米）
+    var durationInput by remember(nextSet?.id, isCardio) {
         mutableStateOf(
-            (lastSettledSet?.durationSeconds ?: nextSet?.targetDurationSeconds)?.toString() ?: "",
+            (lastSettledSet?.durationSeconds ?: nextSet?.targetDurationSeconds)
+                ?.let { seconds -> if (isCardio) formatMinutes(seconds) else seconds.toString() }
+                ?: "",
         )
     }
-    var distanceInput by remember(nextSet?.id) {
+    var distanceInput by remember(nextSet?.id, isCardio) {
         mutableStateOf(
-            // 距离内部统一存米，输入框显示同一数值（与 onCompleteSet 的 toDoubleOrNull 对应）；
-            // formatWeightCompact 本质是紧凑数字格式化，米数同样适用
-            lastSettledSet?.distanceMeters?.let { formatWeightCompact(it) } ?: "",
+            lastSettledSet?.distanceMeters?.let { meters ->
+                if (isCardio) formatKm(meters) else formatWeightCompact(meters)
+            } ?: "",
         )
     }
     var leftInput by remember(nextSet?.id) { mutableStateOf("") }
@@ -1714,11 +1740,16 @@ private fun ExerciseWorkoutCard(
             UnitConversion.formatWeightFromKg(bestWeight, unit),
             bestReps ?: 0,
         )
-        (bestDistance ?: 0.0) > 0.0 -> stringResource(
-            R.string.workout_best_distance,
-            formatWeightCompact(bestDistance ?: 0.0),
-        )
-        (bestDuration ?: 0) > 0 -> stringResource(R.string.workout_best_duration, bestDuration ?: 0)
+        (bestDistance ?: 0.0) > 0.0 -> if (isCardio) {
+            stringResource(R.string.workout_best_distance_km, formatKm(bestDistance ?: 0.0))
+        } else {
+            stringResource(R.string.workout_best_distance, formatWeightCompact(bestDistance ?: 0.0))
+        }
+        (bestDuration ?: 0) > 0 -> if (isCardio) {
+            stringResource(R.string.workout_best_duration_min, formatMinutes(bestDuration ?: 0))
+        } else {
+            stringResource(R.string.workout_best_duration, bestDuration ?: 0)
+        }
         bestReps != null -> stringResource(R.string.workout_best_reps, bestReps)
         else -> null
     }
@@ -1772,7 +1803,7 @@ private fun ExerciseWorkoutCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        lastHighlightRows(exercise.lastSessionSets, unit).forEach { row ->
+                        lastHighlightRows(exercise.lastSessionSets, unit, isCardio).forEach { row ->
                             Text(
                                 row,
                                 style = MaterialTheme.typography.bodySmall,
@@ -1907,7 +1938,7 @@ private fun ExerciseWorkoutCard(
             // 有氧采集已独立成页（训练列表底部入口），动作卡里不再内嵌实时 HUD，
             // 保持力量动作的紧凑布局；有氧动作仍可在这里手填距离/时长。
             exercise.sets.forEach { set ->
-                SetRow(set = set, unit = unit)
+                SetRow(set = set, unit = unit, isCardio = isCardio)
             }
 
             Spacer(Modifier.height(FitnessTheme.spacing.s))
@@ -1941,7 +1972,10 @@ private fun ExerciseWorkoutCard(
                         NumberField(
                             value = durationInput,
                             onValueChange = { durationInput = it },
-                            label = stringResource(R.string.workout_duration_label),
+                            label = stringResource(
+                                if (isCardio) R.string.workout_duration_min_label
+                                else R.string.workout_duration_label,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1949,7 +1983,10 @@ private fun ExerciseWorkoutCard(
                         NumberField(
                             value = distanceInput,
                             onValueChange = { distanceInput = it },
-                            label = stringResource(R.string.workout_distance_label),
+                            label = stringResource(
+                                if (isCardio) R.string.workout_distance_km_label
+                                else R.string.workout_distance_label,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -2651,7 +2688,7 @@ private fun WarmupTemplateDialog(
 }
 
 @Composable
-private fun SetRow(set: ActiveSet, unit: com.fitnesspro.core.model.WeightUnit) {
+private fun SetRow(set: ActiveSet, unit: com.fitnesspro.core.model.WeightUnit, isCardio: Boolean) {
     val completed = set.status == SetStatus.COMPLETED || set.status == SetStatus.FAILED
     Row(
         modifier = Modifier
@@ -2675,7 +2712,13 @@ private fun SetRow(set: ActiveSet, unit: com.fitnesspro.core.model.WeightUnit) {
             buildString {
                 set.weightKg?.let { append(formatWeightFromKg(it, unit)) }
                 set.reps?.let { append(" × $it") }
-                set.durationSeconds?.let { append(" ${it}s") }
+                // 有氧按常用口径展示：公里 + 分钟；其他计时动作保持秒
+                if (isCardio) {
+                    set.distanceMeters?.let { append(" ${formatKm(it)}km") }
+                    set.durationSeconds?.let { append(" ${formatMinutes(it)}分") }
+                } else {
+                    set.durationSeconds?.let { append(" ${it}s") }
+                }
                 if (isEmpty()) append("—")
             },
             style = numericTextStyle(NumericSize.Small),
@@ -2919,7 +2962,11 @@ private fun RoleSectionHeader(role: ExerciseRole, exerciseCount: Int, totalSets:
  * 还是一次达标一次没达标 —— 而这正是用户判断"今天要不要加重量"要的信息。
  */
 @Composable
-private fun lastHighlightRows(sets: List<SetRecord>, unit: WeightUnit): List<String> {
+private fun lastHighlightRows(
+    sets: List<SetRecord>,
+    unit: WeightUnit,
+    isCardio: Boolean,
+): List<String> {
     if (sets.isEmpty()) return listOf(stringResource(R.string.workout_no_history))
 
     val rows = mutableListOf<String>()
@@ -2950,19 +2997,21 @@ private fun lastHighlightRows(sets: List<SetRecord>, unit: WeightUnit): List<Str
             .filter { (it.distanceMeters ?: 0.0) > 0.0 }
             .maxByOrNull { it.distanceMeters!! }
         if (maxDistance != null) {
-            rows += stringResource(
-                R.string.workout_last_max_distance,
-                formatWeightCompact(maxDistance.distanceMeters!!),
-            )
+            rows += if (isCardio) {
+                stringResource(R.string.workout_last_max_distance_km, formatKm(maxDistance.distanceMeters!!))
+            } else {
+                stringResource(R.string.workout_last_max_distance, formatWeightCompact(maxDistance.distanceMeters!!))
+            }
         }
         val maxDuration = sets
             .filter { (it.durationSeconds ?: 0) > 0 }
             .maxByOrNull { it.durationSeconds!! }
         if (maxDuration != null) {
-            rows += stringResource(
-                R.string.workout_last_max_duration,
-                maxDuration.durationSeconds ?: 0,
-            )
+            rows += if (isCardio) {
+                stringResource(R.string.workout_last_max_duration_min, formatMinutes(maxDuration.durationSeconds ?: 0))
+            } else {
+                stringResource(R.string.workout_last_max_duration, maxDuration.durationSeconds ?: 0)
+            }
         }
     }
 
